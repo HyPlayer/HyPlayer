@@ -20,8 +20,7 @@
         <CollectionViewSource
             x:Name="GroupedItemsViewSource"
             IsSourceGrouped="True"
-            ItemsPath="Items"
-            Source="{x:Bind State.GroupedItemsView, Mode=OneWay}" />
+            ItemsPath="Items" />
     </UserControl.Resources>
     <Grid>
         <ListView

@@ -298,8 +298,8 @@ public sealed partial class ContainerItemsView : UserControl
         view._isRowsLoadSuperseded = view._rows.IsLoading;
         view._rowsSource.Reset(null);
         view._rows.Clear();
-        view.GroupedItems.Clear();
-        view.State.ActiveItemsSource = view.State.RowsView;
+        view.State.IsGrouped = false;
+        view.UpdateItemsSource();
         view.State.Load.Cancel();
         view.State.MoreLoad.Cancel();
     }
@@ -445,7 +445,7 @@ public sealed partial class ContainerItemsView : UserControl
         _rowsSource.Reset(mappedSource);
         _rows.Clear();
         State.IsGrouped = ShouldGroupByDisc();
-        State.ActiveItemsSource = State.IsGrouped ? GroupedItemsViewSource.View : State.RowsView;
+        UpdateItemsSource();
         QueueScope = BuildQueueScope(Container);
         LoadFirstPageAsync().SafeFireAndForget();
     }
@@ -500,6 +500,9 @@ public sealed partial class ContainerItemsView : UserControl
         if (_isRowsLoadSuperseded)
             return;
 
+        if (State.IsGrouped)
+            UpdateItemsSource();
+
         UpdateCurrentItem(_state.NowPlayingProviderItem, _rowsCountAtLoadStart);
         State.MoreLoad.Complete(_moreAttempt, true);
         if (!State.Load.IsLoading)
@@ -526,7 +529,13 @@ public sealed partial class ContainerItemsView : UserControl
     private void RefreshVisibleRows()
     {
         var filterText = FilterBox?.Text ?? string.Empty;
-        State.ApplyFilter(filterText);
+        if (State.ApplyFilter(filterText) && State.IsGrouped)
+            UpdateItemsSource(true);
+    }
+
+    private void UpdateItemsSource(bool refresh = false)
+    {
+        State.ActiveItemsSource = AlbumTrackListSource.Resolve(State, GroupedItemsViewSource, refresh);
     }
 
     private bool ShouldGroupByDisc()
@@ -974,6 +983,7 @@ public sealed partial class ContainerItemsView : UserControl
         _queuedClick = null;
         State.ActiveItemsSource = null;
         ItemList.ItemsSource = null;
+        GroupedItemsViewSource.Source = null;
         HeaderContentControl.Content = null;
         ListHeader = null;
         Footer = null;

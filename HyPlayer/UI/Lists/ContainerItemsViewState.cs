@@ -72,17 +72,18 @@ public sealed partial class ContainerItemsViewState : ObservableObject, IDisposa
     public string LoadMoreFailureText => MoreLoad.Failure is { } failure ? $"加载更多失败：{failure.Reason}" : string.Empty;
     public bool CanLoadMore => CanRetry && !IsLoading && Rows.Count > 0;
 
-    public void ApplyFilter(string filterText)
+    public bool ApplyFilter(string filterText)
     {
         filterText = string.IsNullOrWhiteSpace(filterText) ? string.Empty : filterText;
         if (string.Equals(_filterText, filterText, StringComparison.Ordinal))
-            return;
+            return false;
 
         _filterText = filterText;
         if (filterText.Length == 0)
             _rowsViewSource.ResetFilter();
         else
             _rowsViewSource.AttachFilter(row => row.MatchesFilter(filterText));
+        return true;
     }
 
     partial void OnIsGroupedChanged(bool value) => RebuildGroups();
