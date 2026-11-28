@@ -89,6 +89,7 @@ public sealed partial class ModelManager : ObservableObject
     private readonly Dictionary<string, SessionSlot> _sessions = new();
     private readonly Lock _sessionLock = new();
     private Task? _refresh;
+    private int _leases;
 
     public ModelManager(AutoMixSettings settings)
     {
@@ -107,6 +108,7 @@ public sealed partial class ModelManager : ObservableObject
         };
         settings.PropertyChanged += (_, e) =>
         {
+            if (e.PropertyName == nameof(AutoMixSettings.VocalThreads)) DisposeSession(ModelCatalog.VocalId);
             if (e.PropertyName == nameof(AutoMixSettings.ModelsSuspended))
                 Post(() => OnPropertyChanged(nameof(AnalyzerSummary)));
         };
@@ -410,7 +412,8 @@ public sealed partial class ModelManager : ObservableObject
             {
                 try
                 {
-                    using var session = await CreateSessionAsync(copied, descriptor);
+                    using var imported = await CreateSessionAsync(copied, descriptor);
+                    var session = imported.Session;
                     return ValidateShape(session, descriptor);
                 }
                 catch (Exception ex)
@@ -483,6 +486,7 @@ public sealed partial class ModelManager : ObservableObject
                 _sessions[id] = slot;
             }
             slot.Users++;
+            _leases++;
             slot.IdleTimer?.Dispose();
             slot.IdleTimer = null;
         }
@@ -495,12 +499,12 @@ public sealed partial class ModelManager : ObservableObject
                 {
                     var folder = await GetFolderAsync();
                     var file = await folder.GetFileAsync(descriptor.ModelFile.Name);
-                    slot.Session = await Task.Run(() => CreateSessionAsync(file, descriptor));
-                    var error = ValidateShape(slot.Session, descriptor);
+                    slot.Owned = await Task.Run(() => CreateSessionAsync(file, descriptor));
+                    var error = ValidateShape(slot.Session!, descriptor);
                     if (error is not null)
                     {
-                        slot.Session.Dispose();
-                        slot.Session = null;
+                        slot.Owned!.Dispose();
+                        slot.Owned = null;
                         throw new InvalidDataException(error);
                     }
                 }
@@ -509,54 +513,44 @@ public sealed partial class ModelManager : ObservableObject
             {
                 slot.Gate.Release();
             }
-            return new ModelLease(this, id, slot.Session);
+            return new ModelLease(slot.Session!, slot.Owned!.BeatPauseMs, () => Release(id, slot));
         }
         catch
         {
-            Release(id);
+            Release(id, slot);
             throw;
         }
     }
 
-    internal void Release(string id)
+    private void Release(string id, SessionSlot slot)
     {
+        ModelLease? retired = null;
         lock (_sessionLock)
         {
-            if (!_sessions.TryGetValue(id, out var slot)) return;
+            _leases--;
             if (--slot.Users > 0) return;
-            slot.IdleTimer?.Dispose();
-            slot.IdleTimer = new Timer(_ => DisposeSession(id, onlyIdle: true), null, SessionIdleRelease, Timeout.InfiniteTimeSpan);
+            if (_sessions.TryGetValue(id, out var current) && ReferenceEquals(current, slot))
+                slot.IdleTimer = new Timer(_ => DisposeSession(id, true, slot), null, SessionIdleRelease, Timeout.InfiniteTimeSpan);
+            else retired = slot.Owned;
         }
+        retired?.Dispose();
     }
 
-    private void DisposeSession(string id, bool onlyIdle = false)
+    private void DisposeSession(string id, bool onlyIdle = false, SessionSlot? expected = null)
     {
-        InferenceSession? session = null;
+        ModelLease? retired = null;
         lock (_sessionLock)
         {
-            if (!_sessions.TryGetValue(id, out var slot)) return;
+            if (!_sessions.TryGetValue(id, out var slot) || (expected != null && slot != expected)) return;
             if (onlyIdle && slot.Users > 0) return;
             slot.IdleTimer?.Dispose();
-            slot.IdleTimer = null;
-            if (slot.Users == 0)
-            {
-                session = slot.Session;
-                _sessions.Remove(id);
-            }
+            _sessions.Remove(id);
+            if (slot.Users == 0) retired = slot.Owned;
         }
-        session?.Dispose();
+        retired?.Dispose();
     }
 
-    public bool IsBusy
-    {
-        get
-        {
-            lock (_sessionLock)
-                foreach (var slot in _sessions.Values)
-                    if (slot.Users > 0) return true;
-            return false;
-        }
-    }
+    public bool IsBusy => Volatile.Read(ref _leases) > 0;
 
     public void ReleaseIdleSessions()
     {
@@ -572,22 +566,25 @@ public sealed partial class ModelManager : ObservableObject
         foreach (var id in ids) DisposeSession(id);
     }
 
-    private async Task<InferenceSession> CreateSessionAsync(StorageFile file, ModelDescriptor descriptor)
+    internal static bool ShouldUseDirectML(string modelId, bool useGpu) =>
+        useGpu && modelId == ModelCatalog.BeatThisId;
+
+    private async Task<ModelLease> CreateSessionAsync(StorageFile file, ModelDescriptor descriptor)
     {
         var label = descriptor.Id;
         var bytes = file.Path.StartsWith(ApplicationData.Current.LocalCacheFolder.Path, StringComparison.OrdinalIgnoreCase)
             ? null
             : await ReadAllBytesAsync(file);
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        if (_settings.UseGpu)
+        if (ShouldUseDirectML(label, _settings.UseGpu))
         {
             try
             {
                 var adapter = ResolveAdapter();
-                using var gpuOptions = CreateOptions(true, descriptor, adapter.Index);
+                using var gpuOptions = CreateOptions(true, descriptor, adapter.Index, _settings.VocalThreads);
                 var gpuSession = bytes is null ? new InferenceSession(file.Path, gpuOptions) : new InferenceSession(bytes, gpuOptions);
                 HyPlayer.Features.Playback.AutoMix.AutoMixLog.Write($"model {label}: DirectML session on {adapter.Name} (#{adapter.Index}) in {watch.ElapsedMilliseconds} ms");
-                return gpuSession;
+                return new ModelLease(gpuSession, 120, gpuSession.Dispose);
             }
             catch (Exception ex)
             {
@@ -595,17 +592,17 @@ public sealed partial class ModelManager : ObservableObject
                 watch.Restart();
             }
         }
-        using var cpuOptions = CreateOptions(false, descriptor, 0);
+        using var cpuOptions = CreateOptions(false, descriptor, 0, _settings.VocalThreads);
         var cpuSession = bytes is null ? new InferenceSession(file.Path, cpuOptions) : new InferenceSession(bytes, cpuOptions);
         HyPlayer.Features.Playback.AutoMix.AutoMixLog.Write($"model {label}: CPU session in {watch.ElapsedMilliseconds} ms");
-        return cpuSession;
+        return new ModelLease(cpuSession, 0, cpuSession.Dispose);
     }
 
-    private static SessionOptions CreateOptions(bool gpu, ModelDescriptor descriptor, int adapterIndex)
+    internal static SessionOptions CreateOptions(bool gpu, ModelDescriptor descriptor, int adapterIndex, int vocalThreads)
     {
         var options = new SessionOptions
         {
-            IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 8, 1, 2),
+            IntraOpNumThreads = descriptor.Id == ModelCatalog.VocalId ? vocalThreads : Math.Clamp(Environment.ProcessorCount / 8, 1, 2),
             InterOpNumThreads = 1,
             ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
@@ -669,7 +666,8 @@ public sealed partial class ModelManager : ObservableObject
     private sealed class SessionSlot
     {
         public readonly SemaphoreSlim Gate = new(1, 1);
-        public InferenceSession? Session;
+        public ModelLease? Owned;
+        public InferenceSession? Session => Owned?.Session;
         public int Users;
         public Timer? IdleTimer;
     }
@@ -677,21 +675,15 @@ public sealed partial class ModelManager : ObservableObject
 
 public sealed class ModelLease : IDisposable
 {
-    private readonly ModelManager _owner;
-    private readonly string _id;
-    private int _disposed;
-
-    internal ModelLease(ModelManager owner, string id, InferenceSession session)
+    private Action? _release;
+    internal ModelLease(InferenceSession session, int beatPauseMs, Action release)
     {
-        _owner = owner;
-        _id = id;
         Session = session;
+        BeatPauseMs = beatPauseMs;
+        _release = release;
     }
 
     public InferenceSession Session { get; }
-
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0) _owner.Release(_id);
-    }
+    public int BeatPauseMs { get; }
+    public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke();
 }

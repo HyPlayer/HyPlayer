@@ -42,7 +42,7 @@ public sealed class BeatThisAnalyzer : IBeatAnalyzer
         var frames = spect.Length / Bins;
         float[] beatLogits, downLogits;
         using (var lease = await _models.AcquireSessionAsync(ModelCatalog.BeatThisId))
-            (beatLogits, downLogits) = await AnalysisWorker.Run(() => Infer(lease.Session, spect, frames, ct), ct);
+            (beatLogits, downLogits) = await AnalysisWorker.Run(() => Infer(lease.Session, spect, frames, lease.BeatPauseMs, ct), ct);
 
         var peaks = PickPeaks(beatLogits);
         if (peaks.Count < 8) return null;
@@ -210,7 +210,7 @@ public sealed class BeatThisAnalyzer : IBeatAnalyzer
         return output;
     }
 
-    private static (float[] beat, float[] down) Infer(InferenceSession session, float[] spect, int frames, CancellationToken ct)
+    private static (float[] beat, float[] down) Infer(InferenceSession session, float[] spect, int frames, int gapMs, CancellationToken ct)
     {
         var beat = new float[frames];
         var down = new float[frames];
@@ -219,8 +219,11 @@ public sealed class BeatThisAnalyzer : IBeatAnalyzer
         for (var s = -Border; s < frames - Border; s += Chunk - 2 * Border) starts.Add(s);
         if (frames > Chunk && starts[^1] + Chunk > frames) starts[^1] = frames - Chunk + Border;
         var buffer = new float[Chunk * Bins];
+        var first = true;
         foreach (var start in starts)
         {
+            if (!first && gapMs > 0 && ct.WaitHandle.WaitOne(gapMs)) ct.ThrowIfCancellationRequested();
+            first = false;
             ct.ThrowIfCancellationRequested();
             DenseTensor<float> input;
             if (start >= 0 && start + Chunk <= frames)

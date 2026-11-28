@@ -22,6 +22,9 @@ public sealed partial class AutoMixSettingsDialog : ContentDialog
     public AutoMixSettingsDialog()
     {
         InitializeComponent();
+        VocalThreadSlider.Maximum = AutoMixSettings.MaxVocalThreads;
+        VocalThreadSlider.Value = Settings.VocalThreads;
+        VocalThreadSlider.ValueChanged += (_, args) => Settings.VocalThreads = (int)args.NewValue;
         if (!CanTimeStretch)
             TimeStretchCard.Description = "时间拉伸组件不可用，过渡时不会调整速度";
         if (Models.IsCustomFolder && !Models.IsCustomFolderAccessible)

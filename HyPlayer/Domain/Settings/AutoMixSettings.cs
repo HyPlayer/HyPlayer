@@ -50,6 +50,29 @@ public partial class AutoMixSettings : SettingsBase
         set => SetSettings(nameof(ModelMirror), string.IsNullOrWhiteSpace(value) ? DefaultModelMirror : value.Trim());
     }
 
+    public static int MaxVocalThreads => Math.Clamp(Environment.ProcessorCount, 1, 8);
+
+    public int VocalThreads
+    {
+        get
+        {
+            var saved = GetSettings(nameof(VocalThreads), 0);
+            return ResolveVocalThreads(saved, saved == 0 ? GetSettings("ActiveTuning", string.Empty) : string.Empty, MaxVocalThreads);
+        }
+        set => SetSettings(nameof(VocalThreads), Math.Clamp(value, 1, MaxVocalThreads));
+    }
+
+    internal static int ResolveVocalThreads(int saved, string previousProfile, int maximum)
+    {
+        if (saved == 0)
+        {
+            var fields = previousProfile.Split('|');
+            var parameters = fields.Length == 2 ? fields[1].Split(':') : Array.Empty<string>();
+            saved = parameters.Length == 2 && int.TryParse(parameters[0], out var threads) && threads > 0 ? threads : 3;
+        }
+        return Math.Clamp(saved, 1, maximum);
+    }
+
     public bool UseGpu
     {
         get => GetSettings(nameof(UseGpu), true);

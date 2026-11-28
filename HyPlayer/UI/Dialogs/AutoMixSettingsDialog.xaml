@@ -69,7 +69,7 @@
                 FontWeight="SemiBold"
                 Text="分析" />
             <controls3:SettingsCard Description="{x:Bind Models.AnalyzerSummary, Mode=OneWay}" Header="当前分析方式" />
-            <controls3:SettingsCard Description="优先使用显卡运行分析模型，不可用时自动改用 CPU" Header="模型推理使用 GPU">
+            <controls3:SettingsCard Description="" Header="节拍模型使用 GPU">
                 <ToggleSwitch
                     MinWidth="10"
                     HorizontalAlignment="Right"
@@ -86,6 +86,14 @@
                     SelectedIndex="{x:Bind Models.GpuChoiceIndex, Mode=TwoWay}" />
             </controls3:SettingsCard>
 
+            <controls3:SettingsCard Header="人声分析 CPU 线程数" Description="线程越多，分析通常越快，CPU 占用也越高。下次人声分析时生效。">
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Slider x:Name="VocalThreadSlider" Width="185" VerticalAlignment="Center"
+                            AutomationProperties.Name="人声分析 CPU 线程数" Minimum="1" Maximum="8" StepFrequency="1" />
+                    <TextBlock MinWidth="16" VerticalAlignment="Center" Text="{Binding Value, ElementName=VocalThreadSlider}" />
+                </StackPanel>
+            </controls3:SettingsCard>
+
             <TextBlock
                 Margin="0,16,0,0"
                 FontWeight="SemiBold"
@@ -93,7 +101,7 @@
             <TextBlock
                 Margin="0,0,0,4"
                 Opacity="0.75"
-                Text="可选下载，用于提升自动混音的效果；如果启用分析模型，在播放歌曲时会有短时间的高负载资源占用"
+                Text="可选下载，用于提升自动混音的效果；如果启用分析模型，在播放歌曲时可能会有短时间的高负载资源占用"
                 TextWrapping="Wrap" />
             <ItemsControl ItemsSource="{x:Bind Models.Entries}">
                 <ItemsControl.ItemTemplate>
