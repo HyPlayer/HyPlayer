@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using HyPlayer.PlayCore.Abstraction.Models;
+using HyPlayer.PlayCore.Abstraction.Models.SingleItems;
 
 namespace HyPlayer.Features.ListenTogether;
 
@@ -15,11 +16,12 @@ internal static class ListenTogetherCommands
     public const string Seek = "seek";
 }
 
+internal enum ListenTogetherCorrection { None, Seek, Wait }
+
 internal static class ListenTogetherPlanner
 {
     public static readonly TimeSpan DriftTolerance = TimeSpan.FromSeconds(1.5);
     public static readonly TimeSpan AbandonedSongWindow = TimeSpan.FromSeconds(10);
-    public static readonly TimeSpan RoomHandoverWindow = TimeSpan.FromSeconds(20);
     private const long MinimumEpochMilliseconds = 1_000_000_000_000;
     private static readonly TimeSpan MaximumExtrapolation = TimeSpan.FromHours(6);
 
@@ -59,12 +61,16 @@ internal static class ListenTogetherPlanner
         return incomingVersion > 0 && knownVersion > incomingVersion;
     }
 
-    public static bool ShouldWaitForRoom(string? localSongId, string? roomNextSongId, TimeSpan roomDuration,
-        TimeSpan roomRemaining)
+    public static bool TargetsPreviousHandover(ProviderListenTogetherRemoteCommand command, string? previous,
+        string target)
     {
-        return !string.IsNullOrEmpty(localSongId) && localSongId == roomNextSongId && roomDuration > TimeSpan.Zero &&
-               roomRemaining < RoomHandoverWindow;
+        return !string.IsNullOrEmpty(previous) && previous != target && command.TargetItemId == previous &&
+               (command.CommandId != ListenTogetherCommands.Goto || command.FormerItemId != target);
     }
+
+    public static bool IsRepeatedRoomSample(ProviderMultiListenTogetherPlayback previous,
+        ProviderMultiListenTogetherPlayback incoming) => previous.EntryId == incoming.EntryId &&
+        previous.Version == incoming.Version && incoming.Position <= previous.Position;
 
     public static TimeSpan ExpectedPosition(ProviderListenTogetherRemoteCommand command, long serverNowMilliseconds)
     {
@@ -77,6 +83,29 @@ internal static class ListenTogetherPlanner
     public static bool NeedsSeek(TimeSpan local, TimeSpan expected)
     {
         return (local - expected).Duration() >= DriftTolerance;
+    }
+
+    public static ListenTogetherCorrection PlanCorrection(TimeSpan local, TimeSpan expected, TimeSpan tolerance,
+        bool allowRewind = false)
+    {
+        if ((local - expected).Duration() < tolerance) return ListenTogetherCorrection.None;
+        return local > expected && !allowRewind ? ListenTogetherCorrection.Wait : ListenTogetherCorrection.Seek;
+    }
+
+    public static SingleSongBase? NextSong(IReadOnlyList<SingleSongBase> ordered, SingleSongBase current,
+        int currentIndex, string? mode)
+    {
+        if (ordered.Count == 0) return null;
+        if (mode == "sgl") return current;
+        static bool SameSong(SingleSongBase a, SingleSongBase b) => a.ProviderId == b.ProviderId &&
+            a.TypeId == b.TypeId && a.ActualId == b.ActualId;
+        if (currentIndex < 0 || currentIndex >= ordered.Count || !SameSong(ordered[currentIndex], current))
+        {
+            currentIndex = -1;
+            for (var i = 0; i < ordered.Count; i++)
+                if (SameSong(ordered[i], current)) { currentIndex = i; break; }
+        }
+        return ordered[(currentIndex + 1) % ordered.Count];
     }
 
     public static long? EstimateClockOffset(ProviderListenTogetherRemoteCommand ownCommand, long sentAtLocalMilliseconds)

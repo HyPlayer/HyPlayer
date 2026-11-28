@@ -18,6 +18,7 @@ using HyPlayer.PlayCore.Abstraction;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
 using HyPlayer.PlayCore.Abstraction.Models;
 using HyPlayer.PlayCore.Abstraction.Models.SingleItems;
+using ObservableCollections;
 
 namespace HyPlayer.Features.ListenTogether;
 
@@ -133,6 +134,8 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
     private volatile string _shareLink = string.Empty;
     private volatile string _statusMessage = string.Empty;
     private volatile IReadOnlyList<ProviderListenTogetherUser> _users = [];
+    private readonly ObservableList<ProviderListenTogetherUser> _userItems = [];
+    private readonly ObservableList<ProviderMultiListenTogetherQueueItem> _multiQueueItems = [];
     private volatile ExistingRoom? _existingRoom;
 
     public ListenTogetherService(
@@ -152,6 +155,8 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
         IListenTogetherPrompt prompt,
         IMultiListenTogetherProvidable multiProvider)
     {
+        Users = _userItems.ToNotifyCollectionChanged();
+        MultiQueue = _multiQueueItems.ToNotifyCollectionChanged();
         _provider = provider;
         _multiProvider = multiProvider;
         _typeIds = typeIds;
@@ -193,7 +198,7 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
 
     public string StatusMessage => _statusMessage;
 
-    public IReadOnlyList<ProviderListenTogetherUser> Users => _users;
+    public IReadOnlyList<ProviderListenTogetherUser> Users { get; }
 
     public bool HasExistingRoom => _existingRoom is not null;
 
@@ -211,6 +216,7 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
     {
         if (_multi is not null) return DenyInMultiRoom(request, songs);
         if (_session is null) return null;
+        if (request == PlaybackRequest.Seek) OnPlayRequested();
         return request switch
         {
             PlaybackRequest.PlayItems when songs is not null && songs.Any(song => !IsRoomSong(song)) =>
@@ -435,6 +441,7 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
 
     public async Task EndRoomAsync()
     {
+        CancelHandover();
         if (_multi is not null)
         {
             await LeaveMultiRoomAsync().ConfigureAwait(false);
@@ -513,6 +520,14 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
 
     private void OnPlayRequested()
     {
+        if (_session is { } session)
+        {
+            CancelHandover();
+            session.PendingRemote = null;
+            session.LastRemoteCommand = null;
+            session.RemoteClock = null;
+            session.CatchUpPosition = null;
+        }
         if (HasRoom || !_settings.ListenTogetherDetectOngoing || string.IsNullOrEmpty(MyUserId)) return;
         if (Interlocked.CompareExchange(ref _detecting, 1, 0) != 0) return;
         _taskRunner.Forget(DetectOngoingAsync(), "detect ongoing listen together");
@@ -652,7 +667,9 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
         {
             try
             {
-                await Task.Delay(session.Failures == 0 ? TickInterval : Backoff(session.Failures), ct).ConfigureAwait(false);
+                await _syncWake.WaitAsync(session.Failures == 0
+                    ? _handover is { Finished: false } ? HandoverPollInterval : TickInterval
+                    : Backoff(session.Failures), ct).ConfigureAwait(false);
                 await _gate.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
@@ -684,6 +701,7 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
                 session.Failures++;
                 if (session.Failures >= MaxConsecutiveFailures)
                 {
+                    CancelHandover();
                     _control.Pause();
                     await UpdateAsync(ListenTogetherPhase.Disconnected, $"与房间的连接已断开：{ex.Message}")
                         .ConfigureAwait(false);
@@ -746,7 +764,12 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
     {
         using var exemption = _restriction.Exemption();
         var room = await _provider.GetListenTogetherRoomStateAsync(session.RoomId, ct).ConfigureAwait(false);
-        await ApplyRemoteQueueAsync(session, room, initial, ct).ConfigureAwait(false);
+        if (_handover is not { Finished: false } &&
+            ReadLocal() is { } local && session.Published is { } published && local.SongId != published.SongId)
+        {
+            session.AbandonedSongId = published.SongId;
+            session.AbandonedAtMs = NowMs();
+        }
         var appliedRemote = false;
 
         if (room.LastCommand is { } command && command.ServerSeq > session.LastServerSeq)
@@ -757,12 +780,15 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
                     ListenTogetherPlanner.EstimateClockOffset(command, session.LastSentAtMs) is { } offset)
                     session.ClockOffsetMs = offset;
                 session.LastRemoteCommand = null;
+                if (_handover is { } own && ReferenceEquals(own.Owner, session) && own.SongId == command.TargetItemId)
+                    own.Confirm(new ListenTogetherPlaybackClock(own.PositionAt(Environment.TickCount64),
+                        Environment.TickCount64, own.IsPlaying));
             }
             else if (!ListenTogetherPlanner.TargetsAbandonedSong(command, session.AbandonedSongId,
-                         session.AbandonedAtMs, NowMs()))
+                         session.AbandonedAtMs, NowMs()) && !TargetsPreviousHandover(session, command))
             {
                 if (!initial) ShowRemoteTip(session, command);
-                await ApplyRemoteCommandAsync(session, command, ct).ConfigureAwait(false);
+                await ApplyRemoteCommandAsync(session, command, initial, ct).ConfigureAwait(false);
                 appliedRemote = true;
             }
 
@@ -773,6 +799,8 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
             await CorrectDriftAsync(session, ct).ConfigureAwait(false);
         }
 
+        if (_handover is not { Finished: false })
+            await ApplyRemoteQueueAsync(session, room, initial, ct).ConfigureAwait(false);
         if (initial && session.Published is null) session.Published = ReadLocal();
         await PublishLocalChangesAsync(session, !appliedRemote, ct).ConfigureAwait(false);
     }
@@ -783,10 +811,10 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
         var versionKey = ListenTogetherPlanner.VersionKey(room.Versions);
         if (!initial && versionKey == session.LastVersionKey) return;
         var displayIds = room.DisplayItemIds;
-        if (displayIds.Count > 0 && ListenTogetherPlanner.QueueKey(displayIds) != session.LastQueueKey)
+        if (ListenTogetherPlanner.QueueKey(displayIds) != session.LastQueueKey)
         {
-            var songs = await _provider.GetListenTogetherQueueSongsAsync(displayIds, ct).ConfigureAwait(false);
-            if (songs.Count > 0)
+            var songs = await GetQueueSongsReusingAsync(displayIds, ct).ConfigureAwait(false);
+            if (songs.Count > 0 || displayIds.Count == 0)
             {
                 await ReplaceLocalQueueAsync(songs, ct).ConfigureAwait(false);
                 if (!initial) ShowTip("对方替换了播放列表");
@@ -838,49 +866,63 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
 
     private async Task ReplaceLocalQueueAsync(List<SingleSongBase> songs, CancellationToken ct)
     {
-        var current = _state.NowPlayingProviderItem;
-        if (current is not null && songs.Any(song => IsSameSong(song, current)) &&
-            await _control.ReplaceQueueKeepingPlaybackAsync(songs, current, null, ct).ConfigureAwait(false))
-            return;
-        await _control.ClearQueueAsync(ct).ConfigureAwait(false);
-        await _playCore.InsertSongRangeAsync(songs, ctk: ct).ConfigureAwait(false);
+        await _control.SynchronizeQueueAsync(songs, ct).ConfigureAwait(false);
+    }
+
+    private async Task<List<SingleSongBase>> GetQueueSongsReusingAsync(IReadOnlyList<string> ids, CancellationToken ct)
+    {
+        var known = (await GetLocalQueueAsync(ct).ConfigureAwait(false))
+            .GroupBy(song => song.ActualId!).ToDictionary(group => group.Key, group => group.First());
+        if (_state.NowPlayingProviderItem is { } current && IsRoomSong(current)) known[current.ActualId!] = current;
+        var missing = ids.Where(id => !known.ContainsKey(id)).Distinct().ToList();
+        if (missing.Count > 0)
+            foreach (var song in await _provider.GetListenTogetherQueueSongsAsync(missing, ct).ConfigureAwait(false))
+                known[song.ActualId!] = song;
+        return ids.Where(known.ContainsKey).Select(id => known[id]).ToList();
     }
 
     private async Task ApplyRemoteCommandAsync(Session session, ProviderListenTogetherRemoteCommand command,
-        CancellationToken ct)
+        bool initial, CancellationToken ct)
     {
-        session.LastRemoteCommand = null;
+        if (!initial && _state.IsLoadingTrack && _handover is not { Finished: false }) return;
         var targetId = command.TargetItemId is { Length: > 0 } id && id != "-1" ? id : ReadLocal()?.SongId;
         if (targetId is null) return;
         if (session.HeldSongId == targetId) return;
-        if (ReadLocal()?.SongId != targetId)
+        var clock = new ListenTogetherPlaybackClock(
+            ListenTogetherPlanner.ExpectedPosition(command, NowMs() + session.ClockOffsetMs),
+            Environment.TickCount64, command.IsPlaying);
+        session.LastRemoteCommand = command;
+        session.RemoteClock = clock;
+        session.HeldSongId = null;
+        if (_handover is { } pending && ReferenceEquals(pending.Owner, session) && pending.SongId == targetId
+            && !pending.Finished)
         {
-            var access = await CheckAccessAsync(targetId, ct).ConfigureAwait(false);
-            if (access != SongAccess.Full)
-            {
-                await HoldAsync(session, targetId, access, true).ConfigureAwait(false);
-                return;
-            }
-
-            session.HeldSongId = null;
-            if (!await SwitchToSongAsync(targetId, command.IsPlaying, ct).ConfigureAwait(false))
-            {
-                await UpdateMessageAsync("无法获取对方正在播放的歌曲").ConfigureAwait(false);
-                session.Published = ReadLocal();
-                return;
-            }
-
-            await SeekToExpectedAsync(session, command, true).ConfigureAwait(false);
+            pending.Confirm(clock);
+        }
+        else if (ReadLocal()?.SongId != targetId ||
+                 command.CommandId == ListenTogetherCommands.Goto && command.FormerItemId == targetId)
+        {
+            BeginHandover(session, targetId, targetId, ReadLocal()?.SongId, clock, command.IsPlaying, session.Cts.Token, true);
         }
         else
         {
-            session.HeldSongId = null;
-            await SeekToExpectedAsync(session, command, false).ConfigureAwait(false);
+            if (_handover is { } started && ReferenceEquals(started.Owner, session) && started.SongId == targetId)
+                started.Confirm(clock);
+            var expected = clock.At(Environment.TickCount64);
+            if (ListenTogetherPlanner.PlanCorrection(_state.Position, expected, ListenTogetherPlanner.DriftTolerance,
+                    command.CommandId == ListenTogetherCommands.Seek) == ListenTogetherCorrection.Wait)
+            {
+                session.CatchUpPosition = _state.Position;
+                _control.Pause();
+            }
+            else
+            {
+                session.CatchUpPosition = null;
+                await SeekToExpectedAsync(session, command).ConfigureAwait(false);
+                if (command.IsPlaying && !_state.IsPlaying) _control.Play();
+                else if (!command.IsPlaying && _state.IsPlaying) _control.Pause();
+            }
         }
-
-        if (command.IsPlaying && !_state.IsPlaying) _control.Play();
-        else if (!command.IsPlaying && _state.IsPlaying) _control.Pause();
-        session.LastRemoteCommand = command;
         session.Published = new ListenTogetherPlaybackSnapshot(targetId, command.IsPlaying, _state.Position,
             Interlocked.Read(ref _seekVersion));
         session.PendingRemote = new PendingRemote(targetId, command.IsPlaying,
@@ -929,34 +971,29 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
             : "当前歌曲无法播放（可能需要 VIP、购买专辑或已下架）";
     }
 
-    private async Task<bool> SwitchToSongAsync(string songId, bool autoPlay, CancellationToken ct)
+    private async Task SeekToExpectedAsync(Session session, ProviderListenTogetherRemoteCommand command)
     {
-        var song = await FindQueuedSongAsync(songId, ct).ConfigureAwait(false);
-        if (song is null)
-        {
-            song = (await _provider.GetListenTogetherQueueSongsAsync([songId], ct).ConfigureAwait(false)).FirstOrDefault();
-            if (song is null) return false;
-            await _playCore.InsertSongAsync(song, ctk: ct).ConfigureAwait(false);
-        }
-
-        await _playCore.MovePointerToAsync(song, ct).ConfigureAwait(false);
-        await _control.LoadAndPlayAsync(_playCore.CurrentSong ?? song, autoPlay, false).ConfigureAwait(false);
-        return ReadLocal()?.SongId == songId;
-    }
-
-    private async Task SeekToExpectedAsync(Session session, ProviderListenTogetherRemoteCommand command, bool afterLoad)
-    {
-        var expected = ListenTogetherPlanner.ExpectedPosition(command, NowMs() + session.ClockOffsetMs);
+        var expected = session.RemoteClock?.At(Environment.TickCount64) ?? command.Position;
         var duration = _state.Duration;
         if (duration > TimeSpan.Zero && expected >= duration - TimeSpan.FromSeconds(1)) return;
-        if (afterLoad ? expected < ListenTogetherPlanner.DriftTolerance : !ListenTogetherPlanner.NeedsSeek(_state.Position, expected))
-            return;
+        if (!ListenTogetherPlanner.NeedsSeek(_state.Position, expected)) return;
         await _control.SeekAsync(expected).ConfigureAwait(false);
     }
 
     private async Task CorrectDriftAsync(Session session, CancellationToken ct)
     {
         if (session.HeldSongId is not null) return;
+        if (_handover is { Finished: false } || _state.IsLoadingTrack) return;
+        if (session.CatchUpPosition is { } pausedAt)
+        {
+            if (session.RemoteClock is { IsPlaying: true } clock &&
+                clock.At(Environment.TickCount64) >= pausedAt - ListenTogetherPlanner.DriftTolerance)
+            {
+                session.CatchUpPosition = null;
+                _control.Play();
+            }
+            return;
+        }
         if (session.LastRemoteCommand is not { IsPlaying: true } command || NowMs() < session.NextCorrectionMs) return;
         session.NextCorrectionMs = NowMs() + (long)CorrectionInterval.TotalMilliseconds;
         if (_state.IsLoadingTrack || ReadLocal() is not { IsPlaying: true } local || session.Published is not { } published)
@@ -964,9 +1001,16 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
         if (local.SongId != command.TargetItemId || local.SongId != published.SongId ||
             local.SeekVersion != published.SeekVersion)
             return;
-        var expected = ListenTogetherPlanner.ExpectedPosition(command, NowMs() + session.ClockOffsetMs);
+        var expected = session.RemoteClock?.At(Environment.TickCount64) ?? command.Position;
         if (!ListenTogetherPlanner.NeedsSeek(local.Position, expected)) return;
         if (_state.Duration > TimeSpan.Zero && expected >= _state.Duration - TimeSpan.FromSeconds(1)) return;
+        if (ListenTogetherPlanner.PlanCorrection(local.Position, expected, ListenTogetherPlanner.DriftTolerance)
+            == ListenTogetherCorrection.Wait)
+        {
+            session.CatchUpPosition = local.Position;
+            _control.Pause();
+            return;
+        }
         await _control.SeekAsync(expected).ConfigureAwait(false);
         session.Published = published with { SeekVersion = Interlocked.Read(ref _seekVersion) };
     }
@@ -983,7 +1027,8 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
         if (queueKey != session.LastQueueKey || _state.ActiveStrategyId != session.LastModeId || randomChanged)
             await ReportQueueAsync(session, ct).ConfigureAwait(false);
 
-        if (!publishPlayback || _state.IsLoadingTrack || ReadLocal() is not { } current) return;
+        if (!publishPlayback || _state.IsLoadingTrack || _handover is { Finished: false } ||
+            session.CatchUpPosition is not null || ReadLocal() is not { } current) return;
         if (session.HeldSongId is not null)
         {
             if (current.SongId == session.HeldSongId || current.SongId == session.HoldBaseSongId) return;
@@ -1043,6 +1088,7 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
 
         session.Published = current;
         session.LastRemoteCommand = null;
+        session.RemoteClock = null;
     }
 
     private async Task ReportQueueAsync(Session session, CancellationToken ct)
@@ -1147,6 +1193,7 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
     private async Task CloseSessionAsync(Session session, string message)
     {
         if (!ReferenceEquals(_session, session)) return;
+        CancelHandover();
         _session = null;
         _restriction.Apply(null);
         _settings.ListenTogetherLocalRoomId = string.Empty;
@@ -1253,11 +1300,6 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
                !string.IsNullOrEmpty(song.ActualId);
     }
 
-    private static bool IsSameSong(SingleSongBase left, SingleSongBase right)
-    {
-        return left.ProviderId == right.ProviderId && left.ActualId == right.ActualId;
-    }
-
     private static bool IsCreator(Session session)
     {
         return !string.IsNullOrEmpty(session.CreatorId) && session.CreatorId == session.UserId;
@@ -1281,7 +1323,17 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
     {
         return _ui.TryRunAsync(() =>
         {
-            foreach (var property in properties) OnPropertyChanged(property);
+            if (properties.Contains(nameof(Users)))
+                ListenTogetherCollectionReconciler.Apply(_userItems, _users, user => user.UserId,
+                    (a, b) => a.Nickname == b.Nickname && a.AvatarUrl == b.AvatarUrl);
+            if (properties.Contains(nameof(MultiQueue)))
+                ListenTogetherCollectionReconciler.Apply(_multiQueueItems, _multiQueue, item => item.EntryId,
+                    (a, b) => a.ItemId == b.ItemId && a.Title == b.Title && a.Artists == b.Artists &&
+                              a.CoverUrl == b.CoverUrl && a.RecommenderId == b.RecommenderId &&
+                              a.RecommenderName == b.RecommenderName &&
+                              a.IsSystemRecommendation == b.IsSystemRecommendation && a.IsPlaying == b.IsPlaying);
+            foreach (var property in properties)
+                if (property is not (nameof(Users) or nameof(MultiQueue))) OnPropertyChanged(property);
         });
     }
 
@@ -1323,6 +1375,8 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
         public ListenTogetherPlaybackSnapshot? Published { get; set; }
         public PendingRemote? PendingRemote { get; set; }
         public ProviderListenTogetherRemoteCommand? LastRemoteCommand { get; set; }
+        public ListenTogetherPlaybackClock? RemoteClock { get; set; }
+        public TimeSpan? CatchUpPosition { get; set; }
         public string? HeldSongId { get; set; }
         public string? HoldBaseSongId { get; set; }
         public string? AbandonedSongId { get; set; }

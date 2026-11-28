@@ -21,7 +21,7 @@ internal sealed partial class ListenTogetherService
 
     public bool CanRequestSkip => _multi is { CanRequestSkip: true };
 
-    public IReadOnlyList<ProviderMultiListenTogetherQueueItem> MultiQueue => _multiQueue;
+    public IReadOnlyList<ProviderMultiListenTogetherQueueItem> MultiQueue { get; }
 
     public async Task CreateMultiRoomAsync()
     {
@@ -91,7 +91,7 @@ internal sealed partial class ListenTogetherService
             try
             {
                 if (ReferenceEquals(_multi, multi))
-                    await ApplyMultiPlaybackAsync(multi, next, NowMs(), false, CancellationToken.None).ConfigureAwait(false);
+                    await ApplyMultiPlaybackAsync(multi, next, Environment.TickCount64, false, CancellationToken.None).ConfigureAwait(false);
             }
             finally
             {
@@ -166,7 +166,7 @@ internal sealed partial class ListenTogetherService
             await NotifyAsync(nameof(RoomId), nameof(IsHost), nameof(ShareLink), nameof(Users), nameof(IsMulti),
                 nameof(IsDualRoom), nameof(CanRequestSkip)).ConfigureAwait(false);
             if (room.Playback is { } playback)
-                await ApplyMultiPlaybackAsync(multi, playback, NowMs(), true, CancellationToken.None).ConfigureAwait(false);
+                await ApplyMultiPlaybackAsync(multi, playback, Environment.TickCount64, true, CancellationToken.None).ConfigureAwait(false);
             await RefreshMultiQueueAsync(multi, CancellationToken.None).ConfigureAwait(false);
             StartMultiLoop(multi);
             await UpdateAsync(ListenTogetherPhase.Connected, message).ConfigureAwait(false);
@@ -192,7 +192,10 @@ internal sealed partial class ListenTogetherService
         {
             try
             {
-                await Task.Delay(multi.Failures == 0 ? MultiTickInterval : Backoff(multi.Failures), ct).ConfigureAwait(false);
+                await _syncWake.WaitAsync(multi.Failures == 0
+                    ? _handover is { Finished: false }
+                        ? HandoverPollInterval : MultiTickInterval
+                    : Backoff(multi.Failures), ct).ConfigureAwait(false);
                 await _gate.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
@@ -224,6 +227,7 @@ internal sealed partial class ListenTogetherService
                 multi.Failures++;
                 if (multi.Failures >= MaxConsecutiveFailures)
                 {
+                    CancelHandover();
                     await UpdateAsync(ListenTogetherPhase.Disconnected, $"与房间的连接已断开：{ex.Message}")
                         .ConfigureAwait(false);
                     return;
@@ -239,7 +243,7 @@ internal sealed partial class ListenTogetherService
         if (Interlocked.Exchange(ref multi.FailedSongId, null) is { } failed)
             await HoldMultiAsync(multi, failed, SongAccess.Unavailable).ConfigureAwait(false);
 
-        var sentAt = NowMs();
+        var sentAt = Environment.TickCount64;
         var heartbeat = await _multiProvider.SendMultiListenTogetherHeartbeatAsync(multi.RoomId, ct).ConfigureAwait(false);
         if (heartbeat.IsClosed)
         {
@@ -249,15 +253,18 @@ internal sealed partial class ListenTogetherService
         }
 
         if (heartbeat.Playback is { } playback)
-            await ApplyMultiPlaybackAsync(multi, playback, (sentAt + NowMs()) / 2, false, ct).ConfigureAwait(false);
+            await ApplyMultiPlaybackAsync(multi, playback, (sentAt + Environment.TickCount64) / 2, false, ct).ConfigureAwait(false);
         if (NowMs() >= multi.NextStatusMs)
         {
             await RefreshMultiStatusAsync(multi, ct).ConfigureAwait(false);
             if (!ReferenceEquals(_multi, multi)) return;
         }
 
-        if (multi.Playback is { } current && current.Version != multi.QueueVersion)
+        if (multi.Playback is { } current &&
+            (current.Version != multi.QueueVersion || current.EntryId != multi.QueueEntryId))
             await RefreshMultiQueueAsync(multi, ct).ConfigureAwait(false);
+        else
+            await SynchronizeMultiLocalQueueAsync(multi, ct).ConfigureAwait(false);
     }
 
     private async Task RefreshMultiStatusAsync(MultiSession multi, CancellationToken ct)
@@ -288,68 +295,84 @@ internal sealed partial class ListenTogetherService
         using var exemption = _restriction.Exemption();
         var previous = multi.Playback;
         if (previous is not null && ListenTogetherPlanner.IsStaleRoomPlayback(previous.Version, playback.Version)) return;
+        if (_handover is { } waiting && ReferenceEquals(waiting.Owner, multi)
+            && playback.EntryId == waiting.PreviousEntryId && playback.EntryId != waiting.EntryId) return;
+        if (previous is not null && ListenTogetherPlanner.IsRepeatedRoomSample(previous, playback) && multi.Clock is not null)
+        {
+            await CatchUpMultiAsync(multi).ConfigureAwait(false);
+            return;
+        }
         multi.Playback = playback;
-        multi.PlaybackAtMs = receivedAtMs;
-        var expected = playback.Position + TimeSpan.FromMilliseconds(Math.Max(0, NowMs() - receivedAtMs));
-        var remaining = playback.Duration - expected;
+        var clock = new ListenTogetherPlaybackClock(playback.Position, receivedAtMs, true);
+        multi.Clock = clock;
         if (multi.HeldItemId == playback.ItemId) return;
         multi.HeldItemId = null;
-
-        var local = ReadLocal();
-        if (local?.SongId != playback.ItemId)
+        if (multi.CompletedEntryId == playback.EntryId) return;
+        var confirmedFallback = false;
+        if (_handover is { } pending && ReferenceEquals(pending.Owner, multi) && pending.EntryId == playback.EntryId)
         {
-            if (!initial && _state.IsLoadingTrack) return;
-            if (ListenTogetherPlanner.ShouldWaitForRoom(local?.SongId, playback.NextItemIds.FirstOrDefault(),
-                    playback.Duration, remaining))
-                return;
-            var access = await CheckAccessAsync(playback.ItemId, ct).ConfigureAwait(false);
-            if (access != SongAccess.Full)
-            {
-                await HoldMultiAsync(multi, playback.ItemId, access).ConfigureAwait(false);
-                return;
-            }
-
-            multi.UserPaused = false;
-            if (!await SwitchToSongAsync(playback.ItemId, true, ct).ConfigureAwait(false))
-            {
-                await UpdateMessageAsync("无法获取房间正在播放的歌曲").ConfigureAwait(false);
-                return;
-            }
-
+            confirmedFallback = pending.Started && !pending.IsConfirmed;
+            pending.Confirm(clock);
+            if (!pending.Started) return;
+            multi.AppliedEntryId = pending.EntryId;
+        }
+        var local = ReadLocal();
+        if (local?.SongId != playback.ItemId || multi.AppliedEntryId != playback.EntryId)
+        {
+            multi.CatchUpPosition = null;
+            BeginHandover(multi, playback.ItemId, playback.EntryId, previous?.EntryId, clock, !multi.UserPaused,
+                multi.Cts.Token);
             if (!initial && previous is not null && previous.EntryId != playback.EntryId) ShowMultiSongTip(playback);
-            if (expected > MultiDriftTolerance && (playback.Duration <= TimeSpan.Zero || remaining > TimeSpan.FromSeconds(2)))
-                await _control.SeekAsync(expected).ConfigureAwait(false);
             return;
         }
-
-        if (_state.IsLoadingTrack) return;
+        var expected = clock.At(Environment.TickCount64);
+        if (confirmedFallback && _state.Position - expected >= MultiDriftTolerance)
+        {
+            multi.CatchUpPosition = _state.Position;
+            _control.Pause();
+        }
+        if (_state.IsLoadingTrack || Volatile.Read(ref _applyingPlayback) > 0) return;
+        if (multi.CatchUpPosition is not null)
+        {
+            await CatchUpMultiAsync(multi).ConfigureAwait(false);
+            return;
+        }
+        if (multi.UserPaused) return;
         if (!_state.IsPlaying)
         {
-            if (initial) multi.UserPaused = false;
-            if (!multi.UserPaused) _control.Play();
+            await _control.SeekAsync(expected).ConfigureAwait(false);
+            _control.Play();
             return;
         }
-
         if ((_state.Position - expected).Duration() < MultiDriftTolerance) return;
-        if (playback.Duration > TimeSpan.Zero && remaining < TimeSpan.FromSeconds(1)) return;
+        if (playback.Duration > TimeSpan.Zero && playback.Duration - expected < TimeSpan.FromSeconds(1)) return;
+        if (ListenTogetherPlanner.PlanCorrection(_state.Position, expected, MultiDriftTolerance)
+            == ListenTogetherCorrection.Wait)
+        {
+            multi.CatchUpPosition = _state.Position;
+            _control.Pause();
+            return;
+        }
         await _control.SeekAsync(expected).ConfigureAwait(false);
+    }
+
+    private Task CatchUpMultiAsync(MultiSession multi)
+    {
+        if (multi.CatchUpPosition is { } pausedAt && multi.Clock is { } clock &&
+            clock.At(Environment.TickCount64) >= pausedAt - MultiDriftTolerance)
+        {
+            multi.CatchUpPosition = null;
+            if (!multi.UserPaused) _control.Play();
+        }
+        return Task.CompletedTask;
     }
 
     private void OnMultiPlaybackStateChanged()
     {
-        if (_multi is not { } multi || _state.IsLoadingTrack) return;
-        if (_state.IsPlaying)
-        {
-            var resumedByUser = multi.UserPaused;
-            multi.UserPaused = false;
-            _taskRunner.Forget(SyncMultiAfterResumeAsync(multi, resumedByUser), "sync multi listen together after resume");
-            return;
-        }
-
-        if (multi.HeldItemId is not null || multi.Playback is not { } playback || ReadLocal()?.SongId != playback.ItemId)
-            return;
-        if (_state.Duration > TimeSpan.Zero && _state.Position >= _state.Duration - TimeSpan.FromSeconds(2)) return;
-        multi.UserPaused = true;
+        if (_multi is not { AnnounceResume: true } multi || _state.IsLoadingTrack || !_state.IsPlaying ||
+            Volatile.Read(ref _applyingPlayback) > 0) return;
+        multi.AnnounceResume = false;
+        _taskRunner.Forget(SyncMultiAfterResumeAsync(multi, true), "sync multi listen together after resume");
     }
 
     private async Task SyncMultiAfterResumeAsync(MultiSession multi, bool announce)
@@ -360,9 +383,16 @@ internal sealed partial class ListenTogetherService
             if (!ReferenceEquals(_multi, multi) || multi.Playback is not { } playback || _state.IsLoadingTrack) return;
             if (ReadLocal()?.SongId != playback.ItemId) return;
             using var exemption = _restriction.Exemption();
-            var expected = playback.Position + TimeSpan.FromMilliseconds(Math.Max(0, NowMs() - multi.PlaybackAtMs));
+            var expected = multi.Clock?.At(Environment.TickCount64) ?? playback.Position;
             if (playback.Duration > TimeSpan.Zero && expected >= playback.Duration - TimeSpan.FromSeconds(1)) return;
-            if ((_state.Position - expected).Duration() >= MultiDriftTolerance)
+            var correction = ListenTogetherPlanner.PlanCorrection(_state.Position, expected, MultiDriftTolerance);
+            if (correction == ListenTogetherCorrection.Wait)
+            {
+                multi.CatchUpPosition = _state.Position;
+                _control.Pause();
+                return;
+            }
+            if (correction == ListenTogetherCorrection.Seek)
                 await _control.SeekAsync(expected).ConfigureAwait(false);
             if (announce) _notification.ShowMessage("一起听", "已自动同步一起听进度");
         }
@@ -391,6 +421,7 @@ internal sealed partial class ListenTogetherService
         var items = await _multiProvider.GetMultiListenTogetherQueueAsync(multi.RoomId, ct).ConfigureAwait(false);
         if (!ReferenceEquals(_multi, multi)) return;
         multi.QueueVersion = multi.Playback?.Version ?? -1;
+        multi.QueueEntryId = multi.Playback?.EntryId;
         if (multi.KnownEntries is { } known)
             foreach (var item in items.Where(item => !known.Contains(item.EntryId) && !item.IsSystemRecommendation &&
                                                      item.RecommenderId != multi.UserId))
@@ -398,13 +429,18 @@ internal sealed partial class ListenTogetherService
         multi.KnownEntries = items.Select(item => item.EntryId).ToHashSet();
         _multiQueue = items;
         await NotifyAsync(nameof(MultiQueue)).ConfigureAwait(false);
+        await SynchronizeMultiLocalQueueAsync(multi, ct).ConfigureAwait(false);
+    }
 
+    private async Task SynchronizeMultiLocalQueueAsync(MultiSession multi, CancellationToken ct)
+    {
+        if (_handover is { Finished: false }) return;
         var ids = new List<string>();
         if (multi.Playback is { } playback) ids.Add(playback.ItemId);
-        ids.AddRange(items.Select(item => item.ItemId).Where(id => !ids.Contains(id)));
+        ids.AddRange(_multiQueue.Select(item => item.ItemId).Where(id => !ids.Contains(id)));
         var key = ListenTogetherPlanner.QueueKey(ids);
         if (ids.Count == 0 || key == multi.LocalQueueKey) return;
-        var songs = await _provider.GetListenTogetherQueueSongsAsync(ids, ct).ConfigureAwait(false);
+        var songs = await GetQueueSongsReusingAsync(ids, ct).ConfigureAwait(false);
         if (songs.Count > 0) await ReplaceLocalQueueAsync(songs, ct).ConfigureAwait(false);
         multi.LocalQueueKey = key;
     }
@@ -483,6 +519,7 @@ internal sealed partial class ListenTogetherService
     private async Task CloseMultiAsync(MultiSession multi, string message)
     {
         if (!ReferenceEquals(_multi, multi)) return;
+        CancelHandover();
         _multi = null;
         _restriction.Apply(null);
         _settings.ListenTogetherLocalRoomId = string.Empty;
@@ -513,10 +550,15 @@ internal sealed partial class ListenTogetherService
         public bool CanRecommend { get; set; }
         public bool CanRequestSkip { get; set; }
         public ProviderMultiListenTogetherPlayback? Playback { get; set; }
+        public ListenTogetherPlaybackClock? Clock { get; set; }
+        public string? AppliedEntryId { get; set; }
+        public string? CompletedEntryId { get; set; }
+        public TimeSpan? CatchUpPosition { get; set; }
+        public volatile bool AnnounceResume;
         public string? HeldItemId { get; set; }
         public volatile bool UserPaused;
-        public long PlaybackAtMs { get; set; }
         public long QueueVersion { get; set; } = -1;
+        public string? QueueEntryId { get; set; }
         public HashSet<string>? KnownEntries { get; set; }
         public string? LocalQueueKey { get; set; }
         public long NextStatusMs { get; set; }

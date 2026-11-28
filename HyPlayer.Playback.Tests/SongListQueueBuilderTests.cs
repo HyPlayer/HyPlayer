@@ -301,6 +301,13 @@ public sealed class SongListQueueBuilderTests
         public void SetAudioGainEnabled(bool enabled) { }
         public void SetPlaybackSpeed(double speed) { }
 
+        public Task SynchronizeQueueAsync(IReadOnlyList<SingleSongBase> songs, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task<long?> PrepareSynchronizedTrackAsync(SingleSongBase song, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task<bool> CommitSynchronizedTrackAsync(long preparation, Func<TimeSpan> position, Func<bool> isPlaying,
+            CancellationToken ct = default) => throw new NotSupportedException();
+
         public Task ClearQueueAsync(CancellationToken ct = default)
         {
             playCore.ClearQueue();

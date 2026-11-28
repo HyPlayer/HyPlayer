@@ -156,8 +156,8 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             ? transition
             : _transitions["dir"];
         _smtcCommandDispatcher = new SmtcPlaybackCommandDispatcher(
-            PlayCoreAfterInitializationAsync,
-            PauseCoreAsync,
+            PlayWithIntentAsync,
+            PauseWithIntentAsync,
             () => MoveNextAndPlayAsync(true),
             MovePreviousAndPlayAsync);
         _state.ActiveTransitionId = _activeTransition.Id;
@@ -911,8 +911,11 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     /// <inheritdoc />
     public void Play()
     {
-        _taskRunner.Forget(PlayCoreAfterInitializationAsync(), "play via PlayCore");
+        _taskRunner.Forget(PlayWithIntentAsync(), "play via PlayCore");
     }
+
+    private Task PlayWithIntentAsync() => _restriction.HandlesPlaybackIntent(true)
+        ? Task.CompletedTask : PlayCoreAfterInitializationAsync();
 
     private async Task PlayCoreAfterInitializationAsync()
     {
@@ -985,8 +988,11 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     /// <inheritdoc />
     public void Pause()
     {
-        _taskRunner.Forget(PauseCoreAsync(), "pause via PlayCore");
+        _taskRunner.Forget(PauseWithIntentAsync(), "pause via PlayCore");
     }
+
+    private Task PauseWithIntentAsync() => _restriction.HandlesPlaybackIntent(false)
+        ? Task.CompletedTask : PauseCoreAsync();
 
     private async Task PauseCoreAsync()
     {
@@ -1404,6 +1410,8 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
                     "scrobble naturally completed track");
             }
 
+            if (_restriction.HandlesTrackCompleted(_state.NowPlayingProviderItem)) return;
+
             await _activeTransition
                 .OnTrackCompletedAsync(
                     CreateTransitionContext(endedSource, generation, _state.Position),
@@ -1627,7 +1635,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             : null;
     }
 
-    private async Task<bool> EnsureSeekableAsync()
+    private async Task<bool> EnsureSeekableAsync(CancellationToken ct = default)
     {
         SingleSongBase? song;
         var ticket = _playCore.CurrentPlayingTicket;
@@ -1636,11 +1644,11 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             song = _playCore.CurrentSong ?? _state.NowPlayingProviderItem;
             if (song is null
                 || await _mediaSourceService
-                    .CanSeekBeforePlaybackAsync(song, CancellationToken.None)
+                    .CanSeekBeforePlaybackAsync(song, ct)
                     .ConfigureAwait(false))
                 return true;
 
-            await _mediaSourceService.PrefetchAsync(song, CancellationToken.None).ConfigureAwait(false);
+            await _mediaSourceService.PrefetchAsync(song, ct).ConfigureAwait(false);
         }
         else
         {
@@ -1658,7 +1666,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             if (Stopwatch.GetTimestamp() > deadline)
                 return false;
 
-            await Task.Delay(250).ConfigureAwait(false);
+            await Task.Delay(250, ct).ConfigureAwait(false);
             var current = _playCore.CurrentPlayingTicket;
             if (ticket is not null && !ReferenceEquals(current, ticket))
                 return false;
@@ -1667,7 +1675,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         }
 
         return await _mediaSourceService
-            .CanSeekBeforePlaybackAsync(song, CancellationToken.None)
+            .CanSeekBeforePlaybackAsync(song, ct)
             .ConfigureAwait(false);
     }
 
