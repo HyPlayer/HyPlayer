@@ -108,12 +108,12 @@ public sealed class MediaSourceService : IMediaSourceService, IPlaybackQualitySe
         if (await DownloadedTrackIndex.TryGetAsync(NeteaseTrack.IdOf(song)).ConfigureAwait(false) is { } downloaded)
             return await downloaded.OpenReadAsync();
 
-        if (!_providers.TryGetValue(SelectProviderId(), out var provider)
+        if (!_providers.TryGetValue(CachedNeteaseProvider.ProviderId, out var provider)
             || provider is not IMediaTransferProvider transfers
             || transfers.IsTransferring(song))
             return null;
 
-        var resolved = await _urlResolver.ResolveAsync(NeteaseTrack.IdOf(song), ct).ConfigureAwait(false);
+        var resolved = await _urlResolver.ReadCachedOnlyAsync(NeteaseTrack.IdOf(song), _playbackSettings.AudioRate, ct).ConfigureAwait(false);
         if (resolved is null)
             return null;
 

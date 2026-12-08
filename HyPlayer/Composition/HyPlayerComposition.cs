@@ -1,4 +1,6 @@
+using System;
 using System.Net.Http;
+using HyPlayer.Application;
 using Depository.Abstraction.Enums;
 using Depository.Abstraction.Interfaces;
 using Depository.Abstraction.Interfaces.NotificationHub;
@@ -97,7 +99,11 @@ internal static class HyPlayerComposition
         neteaseProvider.ConfigureHttpClient(apiSettings.EnableProxy);
         var client = new HttpClient(
             new NetworkWatchHandler(
-                NeteaseApi.NeteaseCloudMusicApiHandler.HttpClientHandler,
+                new NeteaseRateLimitHandler(NeteaseApi.NeteaseCloudMusicApiHandler.HttpClientHandler,
+                    message => AppDepository.Resolve<IBackgroundTaskRunner>().Forget(
+                        AppDepository.Resolve<IUIThreadDispatcher>().TryRunAsync(() =>
+                            AppDepository.Resolve<INotificationService>().ShowMessage("请求过于频繁", message)),
+                        "show NetEase rate limit"), TimeProvider.System),
                 ResourceSaver.ReportRequest));
         neteaseProvider.Handler.HttpClient = client;
         PodcastListApi.Register(neteaseProvider.Handler.Option);

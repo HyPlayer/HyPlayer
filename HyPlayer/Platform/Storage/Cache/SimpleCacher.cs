@@ -65,9 +65,27 @@ public static class SimpleCacher
         }
     }
 
+    internal static async Task<T?> ReadOnlyAsync<T>(CacheType type, string id, CancellationToken ct) where T : class
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var root = await GetFolderAsync().ConfigureAwait(false);
+            if (await root.TryGetItemAsync(type.ToString()) is not StorageFolder folder ||
+                await folder.TryGetItemAsync($"{id}.cache") is not StorageFile file)
+                return null;
+            using var stream = await file.OpenStreamForReadAsync();
+            return await JsonSerializer.DeserializeAsync(stream, JsonDefaults.TypeInfo<T>(), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     public static async Task<T?> GetOrCreateCacheAsync<T>(CacheType cacheType, string id, Func<Task<T?>> creator,
         TimeSpan? expiration = null, bool forceRefresh = false, bool forceUseCache = false,
-        CancellationToken cancellationToken = default) where T : class
+        CancellationToken cancellationToken = default, bool propagateCreatorErrors = false) where T : class
     {
         if (!Ioc.Default.GetRequiredService<ApiSettings>().EnableApiCache) return await creator();
 
@@ -131,7 +149,7 @@ public static class SimpleCacher
             data = await creator();
             cancellationToken.ThrowIfCancellationRequested();
         }
-        catch
+        catch when (!propagateCreatorErrors)
         {
             if (hasCache)
             {
