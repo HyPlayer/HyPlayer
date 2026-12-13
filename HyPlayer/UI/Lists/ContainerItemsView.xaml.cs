@@ -41,7 +41,6 @@ using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Media;
 using ObservableCollections;
 using HyPlayer.UI.Lists.IncrementalLoading;
-using WinRT;
 using NavigationView = Microsoft.UI.Xaml.Controls.NavigationView;
 using NavigationViewItemInvokedEventArgs = Microsoft.UI.Xaml.Controls.NavigationViewItemInvokedEventArgs;
 
@@ -635,26 +634,48 @@ public sealed partial class ContainerItemsView : UserControl
         }
     }
 
+    private ProvidableItemRowViewModel? _contextRow;
+
     private void More_Click(object sender, RoutedEventArgs e)
     {
-        Grid_RightTapped(((StackPanel)((Button)sender)?.Parent)?.Parent, null);
+        if (sender is FrameworkElement { DataContext: ProvidableItemRowViewModel row } anchor)
+            ShowRowMenu(row, anchor, new Point(0, anchor.ActualHeight));
     }
 
-    private void Grid_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    private void ItemList_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
-        var element = sender?.As<Grid>();
-        if (element == null) return;
-
-        if (ItemList.SelectionMode == ListViewSelectionMode.Single)
-            ItemList.SelectedItem = element.DataContext;
-
-        ItemList.ContextFlyout.ShowAt(element,
-            new FlyoutShowOptions { Position = e?.GetPosition(element) ?? new Point(element.ActualWidth, 80) });
+        if (FindItemContainer(e.OriginalSource) is not { Content: ProvidableItemRowViewModel row } anchor) return;
+        e.Handled = true;
+        ShowRowMenu(row, anchor, e.GetPosition(anchor));
     }
+
+    private void ItemList_ContextRequested(UIElement sender, ContextRequestedEventArgs e)
+    {
+        if (FindItemContainer(e.OriginalSource) is not { Content: ProvidableItemRowViewModel row } anchor) return;
+        e.Handled = true;
+        ShowRowMenu(row, anchor, e.TryGetPosition(anchor, out var point) ? point : new Point(0, anchor.ActualHeight));
+    }
+
+    private ListViewItem? FindItemContainer(object source)
+    {
+        for (var element = source as DependencyObject; element is not null && element != ItemList;
+             element = VisualTreeHelper.GetParent(element))
+            if (element is ListViewItem item && ItemsControl.ItemsControlFromItemContainer(item) == ItemList)
+                return item;
+        return null;
+    }
+
+    private void ShowRowMenu(ProvidableItemRowViewModel row, FrameworkElement anchor, Point point)
+    {
+        _contextRow = row;
+        RowMenu.ShowAt(anchor, new FlyoutShowOptions { Position = point });
+    }
+
+    private void RowMenu_Closed(object sender, object e) => _contextRow = null;
 
     private void ContextFlyout_Opening(object sender, object e)
     {
-        if (!TryGetSelectedRow(out var row)) return;
+        if (_contextRow is not { } row) return;
 
         FlyoutItemPlay.Visibility = CanPlay(row) ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemAddToPlaylist.Visibility = row.AsPlayableSong is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -713,7 +734,7 @@ public sealed partial class ContainerItemsView : UserControl
 
     private async void FlyoutItemPlay_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSelectedRow(out var row)) return;
+        if (_contextRow is not { } row) return;
         if (row.AsPlayableSong is { } song)
         {
             if (!_restriction.Allows(PlaybackRequest.PlayItems, song)) return;
@@ -740,13 +761,13 @@ public sealed partial class ContainerItemsView : UserControl
 
     private async void FlyoutItemNavigate_Click(object sender, RoutedEventArgs e)
     {
-        if (TryGetSelectedRow(out var row) && TryBuildRoute(row) is { } route)
+        if (_contextRow is { } row && TryBuildRoute(row) is { } route)
             await _navigator.NavigateAsync(route);
     }
 
     private async void FlyoutItemCreators_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSelectedRow(out var row) || row.Creators.Count == 0) return;
+        if (_contextRow is not { } row || row.Creators.Count == 0) return;
         if (row.Creators.Count > 1)
             await new ArtistSelectDialog([.. row.Creators]).ShowAsync();
         else
@@ -755,13 +776,13 @@ public sealed partial class ContainerItemsView : UserControl
 
     private void FlyoutItemAlbum_Click(object sender, RoutedEventArgs e)
     {
-        if (TryGetSelectedRow(out var row) && row.Album?.ActualId is { Length: > 0 } albumId)
+        if (_contextRow is { } row && row.Album?.ActualId is { Length: > 0 } albumId)
             _navigation.Navigate(typeof(AlbumPage), albumId);
     }
 
     private void FlyoutItemComments_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSelectedRow(out var row)) return;
+        if (_contextRow is not { } row) return;
         var target = row.TypeId == _knownTypeIds.PlaylistTypeId
             ? CommentTarget.Playlist(row.ActualId)
             : row.TypeId == _knownTypeIds.RichMediaTypeId
@@ -779,13 +800,13 @@ public sealed partial class ContainerItemsView : UserControl
 
     private void FlyoutItemRichMedia_Click(object sender, RoutedEventArgs e)
     {
-        if (TryGetSelectedRow(out var row) && !string.IsNullOrWhiteSpace(row.RichMediaId))
+        if (_contextRow is { } row && !string.IsNullOrWhiteSpace(row.RichMediaId))
             _navigation.Navigate(typeof(MVPage), row.RichMediaId);
     }
 
     private async void FlyoutItemCollect_Click(object sender, RoutedEventArgs e)
     {
-        if (TryGetSelectedRow(out var row))
+        if (_contextRow is { } row)
             await new SongListSelect(row.ActualId).ShowAsync();
     }
 
@@ -999,20 +1020,10 @@ public sealed partial class ContainerItemsView : UserControl
 
     private List<ProvidableItemRowViewModel> GetSelectedRows()
     {
-        var rows = ItemList.SelectedItems
-            .Select(item => TryGetRow(item, out var row) ? row : null)
-            .OfType<ProvidableItemRowViewModel>()
-            .ToList();
-        if (rows.Count == 0 && TryGetSelectedRow(out var selectedRow))
-            rows.Add(selectedRow);
-
-        return rows;
-    }
-
-    private bool TryGetSelectedRow(out ProvidableItemRowViewModel row)
-    {
-        var result = TryGetRow(ItemList.SelectedItem, out row);
-        return result;
+        if (_contextRow is not { } row) return [];
+        if (ItemList.SelectionMode != ListViewSelectionMode.Multiple || !ItemList.SelectedItems.Contains(row))
+            return [row];
+        return ItemList.SelectedItems.OfType<ProvidableItemRowViewModel>().ToList();
     }
 
     private static bool TryGetRow(object item, out ProvidableItemRowViewModel row)

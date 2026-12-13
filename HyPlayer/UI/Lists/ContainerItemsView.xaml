@@ -25,6 +25,8 @@
     <Grid>
         <ListView
             x:Name="ItemList"
+            ContextRequested="ItemList_ContextRequested"
+            RightTapped="ItemList_RightTapped"
             DataFetchSize="1"
             IncrementalLoadingThreshold="1"
             IncrementalLoadingTrigger="Edge"
@@ -161,8 +163,8 @@
                     </GroupStyle.HeaderTemplate>
                 </GroupStyle>
             </ListView.GroupStyle>
-            <ListView.ContextFlyout>
-                <MenuFlyout Opening="ContextFlyout_Opening">
+            <FlyoutBase.AttachedFlyout>
+                <MenuFlyout x:Name="RowMenu" Closed="RowMenu_Closed" Opening="ContextFlyout_Opening">
                     <MenuFlyoutItem
                         x:Name="FlyoutItemPlay"
                         Click="FlyoutItemPlay_Click"
@@ -247,16 +249,14 @@
                         </MenuFlyoutItem.Icon>
                     </MenuFlyoutItem>
                 </MenuFlyout>
-            </ListView.ContextFlyout>
+            </FlyoutBase.AttachedFlyout>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="lists:ProvidableItemRowViewModel">
-                    <Border AutomationProperties.Name="{x:Bind AccessibleName}">
+                    <Border AutomationProperties.Name="{x:Bind AccessibleName}" Background="Transparent" RightTapped="ItemList_RightTapped">
                         <Grid
                             Margin="0,8,0,8"
                             HorizontalAlignment="Stretch"
-                            Background="Transparent"
-                            IsRightTapEnabled="True"
-                            RightTapped="Grid_RightTapped">
+                            Background="Transparent">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="20" />
