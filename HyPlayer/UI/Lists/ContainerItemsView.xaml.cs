@@ -14,6 +14,7 @@ using HyPlayer.Features.Downloads.Services;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.Features.User;
 using HyPlayer.Features.Video;
+using HyPlayer.NeteaseProvider.Models;
 using HyPlayer.Platform.Runtime;
 using HyPlayer.Platform.Runtime.Background;
 using HyPlayer.Platform.Xaml;
@@ -678,14 +679,16 @@ public sealed partial class ContainerItemsView : UserControl
         if (_contextRow is not { } row) return;
 
         FlyoutItemPlay.Visibility = CanPlay(row) ? Visibility.Visible : Visibility.Collapsed;
-        FlyoutItemAddToPlaylist.Visibility = row.AsPlayableSong is not null ? Visibility.Visible : Visibility.Collapsed;
+        FlyoutItemEnqueue.Visibility = row.AsPlayableSong is not null ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemNavigate.Visibility = TryBuildRoute(row) is not null ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemCreators.Visibility = row.CanOpenCreators ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemAlbum.Visibility = row.Album is not null ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemComments.Visibility = row.CanOpenComments ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemDownload.Visibility = row.CanDownload ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemRichMedia.Visibility = row.CanOpenRichMedia ? Visibility.Visible : Visibility.Collapsed;
-        FlyoutItemCollect.Visibility = row.CanCollect ? Visibility.Visible : Visibility.Collapsed;
+        FlyoutItemAddToSongList.Tag = Container is NeteasePersonalFMContainer
+            ? null : SongPlaylistMenu.GetSongId(row.AsPlayableSong);
+        FlyoutItemAddToSongList.Visibility = FlyoutItemAddToSongList.Tag is string ? Visibility.Visible : Visibility.Collapsed;
 
         if (sender is MenuFlyout flyout)
         {
@@ -749,7 +752,7 @@ public sealed partial class ContainerItemsView : UserControl
             await _navigator.PlayAsync(resource);
     }
 
-    private void FlyoutItemAddToPlaylist_Click(object sender, RoutedEventArgs e)
+    private void FlyoutItemEnqueue_Click(object sender, RoutedEventArgs e)
     {
         var songs = GetSelectedRows().Select(row => row.AsPlayableSong).OfType<SingleSongBase>().ToList();
         if (songs.Count == 0 || !_restriction.Allows(PlaybackRequest.PlayItems, songs)) return;
@@ -804,10 +807,10 @@ public sealed partial class ContainerItemsView : UserControl
             _navigation.Navigate(typeof(MVPage), row.RichMediaId);
     }
 
-    private async void FlyoutItemCollect_Click(object sender, RoutedEventArgs e)
+    private async void FlyoutItemAddToSongList_Click(object sender, RoutedEventArgs e)
     {
-        if (_contextRow is { } row)
-            await new SongListSelect(row.ActualId).ShowAsync();
+        if (sender is MenuFlyoutItem { Tag: string songId })
+            await new SongListSelect(songId).ShowAsync();
     }
 
     private void ToolbarNavigationView_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)

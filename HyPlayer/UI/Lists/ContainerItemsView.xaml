@@ -175,12 +175,21 @@
                         </MenuFlyoutItem.Icon>
                     </MenuFlyoutItem>
                     <MenuFlyoutItem
-                        x:Name="FlyoutItemAddToPlaylist"
-                        Click="FlyoutItemAddToPlaylist_Click"
+                        x:Name="FlyoutItemEnqueue"
+                        Click="FlyoutItemEnqueue_Click"
                         Style="{StaticResource MenuFlyoutItemRevealStyle}"
-                        Text="添加到播放列表">
+                        Text="添加到播放队列">
                         <MenuFlyoutItem.Icon>
                             <SymbolIcon Symbol="MusicInfo" />
+                        </MenuFlyoutItem.Icon>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem
+                        x:Name="FlyoutItemAddToSongList"
+                        Click="FlyoutItemAddToSongList_Click"
+                        Style="{StaticResource MenuFlyoutItemRevealStyle}"
+                        Text="添加到歌单">
+                        <MenuFlyoutItem.Icon>
+                            <FontIcon Glyph="&#xE1DA;" />
                         </MenuFlyoutItem.Icon>
                     </MenuFlyoutItem>
                     <MenuFlyoutSeparator />
@@ -237,15 +246,6 @@
                         Text="视频">
                         <MenuFlyoutItem.Icon>
                             <FontIcon Glyph="&#xE173;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutItem
-                        x:Name="FlyoutItemCollect"
-                        Click="FlyoutItemCollect_Click"
-                        Style="{StaticResource MenuFlyoutItemRevealStyle}"
-                        Text="收藏">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon Glyph="&#xE1DA;" />
                         </MenuFlyoutItem.Icon>
                     </MenuFlyoutItem>
                 </MenuFlyout>

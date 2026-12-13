@@ -1,6 +1,7 @@
 <Page
     x:Class="HyPlayer.Features.Downloads.DownloadPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:lists="using:HyPlayer.UI.Lists"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:CommunityToolkit.WinUI.Controls"
     xmlns:frieren="using:Microsoft.Toolkit.Uwp.UI.Controls"
@@ -43,7 +44,7 @@
             </ListView.Footer>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="downloads:DownloadObject">
-                    <Border>
+                    <Border Background="Transparent" ContextFlyout="{x:Bind lists:SongPlaylistMenu.ForSong(ProviderSong)}">
                         <Grid
                             Height="90"
                             Padding="10"

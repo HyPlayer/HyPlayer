@@ -194,6 +194,7 @@
                 Margin="2,10"
                 HorizontalAlignment="Center"
                 AutomationProperties.Name="{x:Bind AccessibleName}"
+                ContextFlyout="{x:Bind lists:SongPlaylistMenu.ForSong(AsPlayableSong)}"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"

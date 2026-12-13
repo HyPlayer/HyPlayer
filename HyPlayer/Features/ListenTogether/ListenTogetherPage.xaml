@@ -1,6 +1,7 @@
 <Page
     x:Class="HyPlayer.Features.ListenTogether.ListenTogetherPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:lists="using:HyPlayer.UI.Lists"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:HyPlayer.Features.ListenTogether"
     xmlns:models="using:HyPlayer.PlayCore.Abstraction.Models"
@@ -226,7 +227,7 @@
                                         </ListView.ItemContainerStyle>
                                         <ListView.ItemTemplate>
                                             <DataTemplate x:DataType="models:ProviderMultiListenTogetherQueueItem">
-                                                <Grid Padding="0,6" ColumnSpacing="12">
+                                                <Grid Padding="0,6" Background="Transparent" ColumnSpacing="12" ContextFlyout="{x:Bind lists:SongPlaylistMenu.ForId(ItemId)}">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="*" />

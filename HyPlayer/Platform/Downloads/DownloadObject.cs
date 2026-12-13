@@ -147,6 +147,8 @@ public sealed partial class DownloadObject : ObservableObject
 
     public string FullPath { get; set; }
 
+    public SingleSongBase ProviderSong => _providerSong;
+
     public string SongName { get; }
 
     public string ArtistText => string.Join(';', _downloadArtistNames);

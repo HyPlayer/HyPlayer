@@ -74,7 +74,7 @@ public sealed class ContainerItemsViewStateTests
     {
         Item = new Song(title), Order = 0, Title = title, Translation = "", LineOne = "", LineTwo = "", LineThree = "",
         CoverUrl = null, RichMediaId = null, CanOpenComments = false, CanOpenRichMedia = false,
-        CanOpenCreators = false, CanDownload = false, CanCollect = false, IsAvailable = true,
+        CanOpenCreators = false, CanDownload = false, IsAvailable = true,
         Creators = [], Album = null, GroupKey = disc
     };
 

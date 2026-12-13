@@ -60,7 +60,6 @@ public sealed class ProvidableItemDisplayResolver
             CanOpenRichMedia = !string.IsNullOrWhiteSpace(richMedia?.RichMediaId),
             CanOpenCreators = creators.Count > 0,
             CanDownload = item.TypeId == _knownTypeIds.SingleSongTypeId,
-            CanCollect = item.TypeId == _knownTypeIds.SingleSongTypeId,
             IsAvailable = true,
             Creators = creators,
             Album = item is SingleSongBase song ? song.Album : item as AlbumBase,

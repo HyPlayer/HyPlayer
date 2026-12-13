@@ -76,7 +76,7 @@ public sealed partial class LocalMusicPage : Page
         base.OnNavigatedFrom(e);
         _isNavigatedAway = true;
         Bindings.StopTracking();
-        ListBoxLocalMusicContainer.SelectionChanged -= ListBoxLocalMusicContainer_SelectionChanged;
+        ListBoxLocalMusicContainer.ItemClick -= LocalSong_Click;
         _cancellationTokenSource.Cancel();
         _taskRunner.Forget(CompleteScanShutdownAsync(), "stop local music scan");
     }
@@ -129,7 +129,7 @@ public sealed partial class LocalMusicPage : Page
 
     private async Task LoadLocalMusic()
     {
-        ListBoxLocalMusicContainer.SelectionChanged -= ListBoxLocalMusicContainer_SelectionChanged;
+        ListBoxLocalMusicContainer.ItemClick -= LocalSong_Click;
         ViewModel.NotificationText = "正在扫描...";
         ViewModel.LocalItems.Clear();
         _localLoad.ShowLoaded();
@@ -212,23 +212,20 @@ public sealed partial class LocalMusicPage : Page
                 FileLoadingIndicateRing.IsActive = false;
                 FileLoadingIndicateRing.Visibility = Visibility.Collapsed;
                 RefreshLocalEmptyState();
-                ListBoxLocalMusicContainer.SelectionChanged += ListBoxLocalMusicContainer_SelectionChanged;
+                ListBoxLocalMusicContainer.ItemClick += LocalSong_Click;
             }
         }
     }
 
-    private async void ListBoxLocalMusicContainer_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void LocalSong_Click(object sender, ItemClickEventArgs e)
     {
-        if (ListBoxLocalMusicContainer.SelectedItem == null || !_restriction.Allows(PlaybackRequest.PlayLocal)) return;
+        if (e.ClickedItem is not LocalSong selectedItem || !_restriction.Allows(PlaybackRequest.PlayLocal)) return;
         await _control.StopAsync();
         await _control.ClearQueueAsync();
         await _playCore.InsertSongRangeAsync(ViewModel.LocalItems.Cast<SingleSongBase>().ToList());
-        if (ListBoxLocalMusicContainer.SelectedItem is LocalSong selectedItem)
-        {
-            await _playCore.MovePointerToAsync(selectedItem);
-            if (_playCore.CurrentSong is { } song)
-                await _control.LoadAndPlayAsync(song, removeCurrentSongs: false);
-        }
+        await _playCore.MovePointerToAsync(selectedItem);
+        if (_playCore.CurrentSong is { } song)
+            await _control.LoadAndPlayAsync(song, removeCurrentSongs: false);
     }
 
     private async void UploadCloud_Click(object sender, RoutedEventArgs e)

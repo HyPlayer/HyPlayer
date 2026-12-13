@@ -27,7 +27,6 @@ public sealed partial class ProvidableItemRowViewModel : ObservableObject
     public required bool CanOpenRichMedia { get; init; }
     public required bool CanOpenCreators { get; init; }
     public required bool CanDownload { get; init; }
-    public required bool CanCollect { get; init; }
     public required bool IsAvailable { get; init; }
     public required IReadOnlyList<PersonBase> Creators { get; init; }
     public required AlbumBase? Album { get; init; }

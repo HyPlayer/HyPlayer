@@ -1234,11 +1234,12 @@
                                     ItemContainerStyle="{ThemeResource ListViewItemStyle}"
                                     ItemsSource="{x:Bind PlayItems, Mode=OneWay}"
                                     SelectedItem="{x:Bind ViewModel.CurrentPlaylistItem, Mode=OneWay}"
-                                    SelectionChanged="ListBoxPlayList_OnSelectionChanged"
+                                    IsItemClickEnabled="True"
+                                    ItemClick="QueueItem_Click"
                                     SelectionMode="Single">
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="playBar:PlayBarQueueItem">
-                                            <Border>
+                                            <Border Background="Transparent" ContextRequested="QueueItem_ContextRequested">
                                                 <StackPanel Margin="0,5,0,5" Orientation="Horizontal">
                                                     <StackPanel Width="345" Orientation="Vertical">
                                                         <StackPanel Orientation="Horizontal">

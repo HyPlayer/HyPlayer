@@ -48,6 +48,7 @@ using HyPlayer.Shell.Input;
 using HyPlayer.Shell.Navigation.Services;
 using HyPlayer.Shell.Playback;
 using HyPlayer.UI.Dialogs;
+using HyPlayer.UI.Lists;
 using HyPlayer.UWP.Chopin.Abstractions.Models;
 using WinRT;
 using HyPlayer.Platform.Xaml;
@@ -610,9 +611,21 @@ DoubleAnimation verticalAnimation;
         ViewModel.MoveNextCommand.Execute(null);
     }
 
-    private void ListBoxPlayList_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void QueueItem_ContextRequested(UIElement sender, ContextRequestedEventArgs e)
     {
-        if (ListBoxPlayList.SelectedItem is PlayBarQueueItem item && !item.IsCurrent)
+        if (_state.IsInFm || _state.ActiveStrategyId == "pfm" ||
+            sender is not FrameworkElement { DataContext: PlayBarQueueItem row } anchor ||
+            SongPlaylistMenu.ForSong(row.ProviderItem) is not { } menu) return;
+        e.Handled = true;
+        if (e.TryGetPosition(anchor, out var point))
+            menu.ShowAt(anchor, new FlyoutShowOptions { Position = point });
+        else
+            menu.ShowAt(anchor);
+    }
+
+    private void QueueItem_Click(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is PlayBarQueueItem item && !item.IsCurrent)
             ViewModel.MoveToItemCommand.Execute(item);
     }
 
