@@ -164,7 +164,7 @@ public sealed class CachedNeteaseProvider : IMediaSourceProvider, IMediaPrefetch
 
     public Task<StorageFile?> FindCachedFileAsync(SingleSongBase song, MusicResourceBase resource, CancellationToken ct)
     {
-        return GetCacheFileAsync(song, resource, ct, readOnly: true);
+        return GetCacheFileAsync(song, resource, ct);
     }
 
     public async Task<StorageFile?> FindOfflineFileAsync(SingleSongBase song)
@@ -257,7 +257,7 @@ public sealed class CachedNeteaseProvider : IMediaSourceProvider, IMediaPrefetch
     private async Task<StorageFile?> GetCacheFileAsync(
         SingleSongBase song,
         MusicResourceBase resource,
-        CancellationToken ct, bool readOnly = false)
+        CancellationToken ct)
     {
         try
         {
@@ -275,7 +275,7 @@ public sealed class CachedNeteaseProvider : IMediaSourceProvider, IMediaPrefetch
             if (expectedSize > 0 && properties.Size == (ulong)expectedSize)
                 return cacheFile;
 
-            if (!readOnly) await cacheFile.DeleteAsync();
+            await cacheFile.DeleteAsync();
             return null;
         }
         catch (OperationCanceledException)
