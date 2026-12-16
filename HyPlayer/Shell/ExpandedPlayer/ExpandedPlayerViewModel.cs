@@ -75,13 +75,30 @@ public partial class ExpandedPlayerViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] public partial SingleSongBase? NowPlayingProviderItem { get; set; }
 
-    [ObservableProperty] public partial PlaybackCurrentItemSnapshot? NowPlayingSnapshot { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Progress))]
+    public partial PlaybackCurrentItemSnapshot? NowPlayingSnapshot { get; set; }
 
     [ObservableProperty] public partial bool IsPlaying { get; set; }
 
-    [ObservableProperty] public partial TimeSpan Position { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Progress))]
+    public partial TimeSpan Position { get; set; }
 
-    [ObservableProperty] public partial TimeSpan Duration { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Progress))]
+    public partial TimeSpan Duration { get; set; }
+
+    internal double DurationMilliseconds => Duration != TimeSpan.Zero
+        ? Duration.TotalMilliseconds : NowPlayingSnapshot?.Duration ?? 0;
+
+    public double Progress => DurationMilliseconds > 0 ? Position.TotalMilliseconds / DurationMilliseconds : 0;
+
+    internal void SeekToFraction(double value)
+    {
+        var duration = DurationMilliseconds;
+        if (duration > 0) SeekCommand.Execute(TimeSpan.FromMilliseconds(value * duration));
+    }
 
     [ObservableProperty] public partial double Volume { get; set; }
 

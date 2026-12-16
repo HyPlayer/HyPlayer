@@ -11,6 +11,7 @@
     xmlns:local="using:HyPlayer.Shell.ExpandedPlayer"
     xmlns:media="using:CommunityToolkit.WinUI.Media"
     xmlns:muxc="using:Microsoft.UI.Xaml.Controls"
+    xmlns:primitives="using:HyPlayer.UI.Controls.Primitives"
     xmlns:ui="using:CommunityToolkit.WinUI"
     xmlns:win2d="using:Microsoft.Graphics.Canvas.UI.Xaml"
     muxc:BackdropMaterial.ApplyToRootOrPageBackground="True"
@@ -295,6 +296,30 @@
             Canvas.ZIndex="-1"
             IsHitTestVisible="False" />
         <Grid
+            x:Name="BoundlessLeft"
+            Grid.RowSpan="3"
+            HorizontalAlignment="Left"
+            Background="Transparent"
+            Tapped="LeftPanel_Tapped"
+            Visibility="Collapsed">
+            <local:BoundlessCoverView
+                x:Name="BoundlessCover"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Stretch">
+                <Grid x:Name="BoundlessArtwork">
+                    <Rectangle IsHitTestVisible="False">
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop x:Name="CoverShadeStart" Offset="0.28" Color="#00000000" />
+                                <GradientStop x:Name="CoverShadeMiddle" Offset="0.7" Color="#99000000" />
+                                <GradientStop x:Name="CoverShadeEnd" Offset="1" Color="#D9000000" />
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                </Grid>
+            </local:BoundlessCoverView>
+        </Grid>
+        <Grid
             x:Name="MainGrid"
             Grid.Row="1"
             Margin="0,0,0,80"
@@ -372,8 +397,13 @@
                     </frieren:ImageEx.ContextFlyout>
                 </frieren:ImageEx>
                 <Grid
+                    x:Name="SongInfo"
                     Grid.Row="1"
                     Margin="20,0,20,20"
+                    PointerEntered="SongInfo_PointerEntered"
+                    PointerExited="SongInfo_PointerExited"
+                    KeyDown="SongInfo_KeyDown"
+                    SizeChanged="SongInfo_SizeChanged"
                     CornerRadius="0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -385,6 +415,9 @@
                         Grid.Row="0"
                         HorizontalAlignment="Center"
                         IsPlaying="True">
+                        <controls1:AutoScrollView.RenderTransform>
+                            <ScaleTransform x:Name="BoundlessTitleScale" />
+                        </controls1:AutoScrollView.RenderTransform>
                         <TextBlock
                             x:Name="TextBlockSongTitle"
                             FontSize="46"
@@ -394,8 +427,19 @@
                             IsTextSelectionEnabled="True"
                             Text="{x:Bind ViewModel.SongName, Mode=OneWay}" />
                     </controls1:AutoScrollView>
+                    <FontIcon
+                        x:Name="ExpandControlsHint"
+                        Margin="0,0,10,0"
+                        HorizontalAlignment="Right"
+                        FontSize="16"
+                        Foreground="{x:Bind ViewModel.PlaybackAccentBrush, Mode=OneWay}"
+                        Glyph="&#xE70E;"
+                        IsHitTestVisible="False"
+                        Opacity="0"
+                        Visibility="Collapsed" />
 
                     <alignableWrapPanel:AlignableWrapPanel
+                        x:Name="SongDetails"
                         Grid.Row="1"
                         HorizontalContentAlignment="Center"
                         HorizontalSpacing="12"
@@ -414,6 +458,13 @@
                                 <TextBlock Name="SingerTextBlock" Text="{x:Bind ViewModel.Artist, Mode=OneWay}" />
                             </controls1:AutoScrollView>
                         </HyperlinkButton>
+                        <TextBlock
+                            x:Name="SongDetailsSeparator"
+                            VerticalAlignment="Center"
+                            FontSize="15"
+                            Foreground="{x:Bind ViewModel.PlaybackAccentBrush, Mode=OneWay}"
+                            Text="{x:Bind DetailSeparator(ViewModel.Artist, ViewModel.Album), Mode=OneWay}"
+                            Visibility="Collapsed" />
                         <HyperlinkButton
                             Name="AlbumHyperlinkBtn"
                             AutomationProperties.Name="专辑"
@@ -523,6 +574,14 @@
                             </ToggleMenuFlyoutItem.Icon>
                         </ToggleMenuFlyoutItem>
                         <ToggleMenuFlyoutItem
+                            x:Name="BtnToggleBoundless"
+                            Click="BtnToggleBoundless_Click"
+                            Text="无界模式">
+                            <ToggleMenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE91B;" />
+                            </ToggleMenuFlyoutItem.Icon>
+                        </ToggleMenuFlyoutItem>
+                        <ToggleMenuFlyoutItem
                             x:Name="BtnToggleImmersive"
                             HorizontalContentAlignment="Left"
                             Background="Transparent"
@@ -621,6 +680,34 @@
                 </Button.Content>
             </Button>
         </Grid>
-
+        <Grid
+            x:Name="BoundlessSeek"
+            Grid.Row="2"
+            VerticalAlignment="Bottom"
+            Canvas.ZIndex="2"
+            Visibility="Collapsed">
+            <primitives:FluidBar
+                x:Name="EdgeProgress"
+                VerticalAlignment="Bottom"
+                AutomationProperties.Name="播放进度"
+                BarBrush="{x:Bind ViewModel.PlaybackAccentBrush, Mode=OneWay}"
+                Value="{x:Bind ViewModel.Progress, Mode=OneWay}"
+                PointerEntered="EdgeProgress_PointerEntered"
+                PointerExited="EdgeProgress_PointerExited" />
+            <Border
+                x:Name="SeekPreview"
+                Padding="8,4"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Bottom"
+                Background="#D9000000"
+                CornerRadius="5"
+                IsHitTestVisible="False"
+                Visibility="Collapsed">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="SeekPreviewOffset" Y="-18" />
+                </Border.RenderTransform>
+                <TextBlock x:Name="SeekPreviewTime" FontSize="13" Foreground="White" />
+            </Border>
+        </Grid>
     </Grid>
 </Page>

@@ -66,11 +66,7 @@ public sealed partial class ExpandedPlaybackControls : UserControl
         }
     }
 
-    private double DurationMilliseconds => ViewModel is not { } viewModel
-        ? 0
-        : viewModel.Duration != TimeSpan.Zero
-            ? viewModel.Duration.TotalMilliseconds
-            : viewModel.NowPlayingSnapshot?.Duration ?? 0;
+    internal bool IsInteracting => ProgressBar.IsDragging || VolumeBar.IsDragging || MoreFlyout.IsOpen;
 
     private bool AnimationsEnabled() =>
         ViewModel?.UISettings.ExpandAnimation != false && _systemSettings.AnimationsEnabled;
@@ -277,10 +273,8 @@ public sealed partial class ExpandedPlaybackControls : UserControl
     private void RefreshProgress()
     {
         if (ViewModel is not { } viewModel || ProgressBar.IsDragging) return;
-        var duration = DurationMilliseconds;
-        var position = viewModel.Position.TotalMilliseconds;
-        ProgressBar.Value = duration > 0 ? position / duration : 0;
-        UpdateTimeTexts(position, duration);
+        ProgressBar.Value = viewModel.Progress;
+        UpdateTimeTexts(viewModel.Position.TotalMilliseconds, viewModel.DurationMilliseconds);
     }
 
     private void UpdateTimeTexts(double position, double duration)
@@ -302,7 +296,7 @@ public sealed partial class ExpandedPlaybackControls : UserControl
         }
     }
 
-    private static string FormatTime(long totalSeconds)
+    internal static string FormatTime(long totalSeconds)
     {
         var time = TimeSpan.FromSeconds(totalSeconds);
         return time.Hours == 0
@@ -312,15 +306,13 @@ public sealed partial class ExpandedPlaybackControls : UserControl
 
     private void ProgressBar_ValueDragging(double value)
     {
-        var duration = DurationMilliseconds;
+        var duration = ViewModel?.DurationMilliseconds ?? 0;
         UpdateTimeTexts(value * duration, duration);
     }
 
     private void ProgressBar_ValueCommitted(double value)
     {
-        var duration = DurationMilliseconds;
-        if (duration <= 0) return;
-        ViewModel?.SeekCommand.Execute(TimeSpan.FromMilliseconds(value * duration));
+        ViewModel?.SeekToFraction(value);
     }
 
     private void VolumeBar_ValueChanged(double value)

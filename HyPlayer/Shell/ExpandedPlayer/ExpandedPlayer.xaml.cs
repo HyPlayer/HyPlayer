@@ -198,6 +198,7 @@ public sealed partial class ExpandedPlayer : Page
     public ExpandedPlayer()
     {
         InitializeComponent();
+        InitializeBoundlessControls();
         _lyricBox.EnableRenderThreadUpdates();
         ViewModel = Ioc.Default.GetRequiredService<ExpandedPlayerViewModel>();
         _dynamicCover = new ExpandedPlayerDynamicCover(
@@ -211,7 +212,7 @@ public sealed partial class ExpandedPlayer : Page
         _lyricRenderSettings.SettingsChanged += OnLyricEffectSettingsChanged;
         _canvasState.LyricBox = _lyricBox;
         SyncCanvasState();
-        _canvasState.BackgroundType = _uiSettings.ExpandedPlayerBackgroundType;
+        _canvasState.BackgroundType = EffectiveBackgroundType;
         _canvasState.ShowSpectrum = _playbackSettings.ShowSpectrum;
         _canvasState.ShowDebugOverlay = _uiSettings.ExpandedPlayerDebugMode;
         _isolationBackgroundLayer = new IsolationBackgroundLayer(_canvasState, _lyricSettings);
@@ -306,7 +307,7 @@ public sealed partial class ExpandedPlayer : Page
         _lyricSettings.PropertyChanged += _lyricSettingsChangedListener.OnEvent;
         _uiSettingsChangedListener = new WeakEventListener<ExpandedPlayer, object?, PropertyChangedEventArgs>(this)
         {
-            OnEventAction = static (instance, _, _) => instance.SyncCanvasSettings(),
+            OnEventAction = static (instance, _, args) => instance.OnUISettingsChanged(args.PropertyName),
             OnDetachAction = weakEventListener => { _uiSettings.PropertyChanged -= weakEventListener.OnEvent; }
         };
         _uiSettings.PropertyChanged += _uiSettingsChangedListener.OnEvent;
@@ -355,11 +356,35 @@ public sealed partial class ExpandedPlayer : Page
 
     public ExpandedPlayerViewModel ViewModel { get; }
 
+    private BackgroundType EffectiveBackgroundType => BoundlessLayout.ResolveBackground(
+        _uiSettings.ExpandedPlayerBackgroundType, _uiSettings.ExpandedBoundlessMode);
+
+    private void OnUISettingsChanged(string? propertyName)
+    {
+        var previousBackground = _canvasState.BackgroundType;
+        SyncCanvasSettings();
+        if (propertyName != nameof(_uiSettings.ExpandedBoundlessMode)) return;
+        RunOnUIThread(() =>
+        {
+            if (_isCleanedUp || !IsLoaded) return;
+            if (_uiSettings.ExpandedBoundlessMode)
+            {
+                _isManualChangeMode = false;
+                _restoreLyricOnly = false;
+                _windowMode = _nowWidth > ResponsiveBreakpointWidth && !_lyricsSuppressed
+                    ? ExpandedWindowMode.Both : ExpandedWindowMode.CoverOnly;
+            }
+            ChangeWindowMode();
+            if (previousBackground != _canvasState.BackgroundType)
+                _taskRunner.Forget(RefreshAlbumCoverAsync(), "refresh boundless background");
+        });
+    }
+
     private void SyncCanvasSettings()
     {
         if (_isCleanedUp) return;
         var showSpectrum = _playbackSettings.ShowSpectrum;
-        _canvasState.BackgroundType = _uiSettings.ExpandedPlayerBackgroundType;
+        _canvasState.BackgroundType = EffectiveBackgroundType;
         _canvasState.ShowSpectrum = showSpectrum;
         _canvasState.ShowDebugOverlay = _uiSettings.ExpandedPlayerDebugMode;
         _player.EnableFFTProcessing = _playbackSettings.EnableFFT || showSpectrum ||
@@ -527,10 +552,10 @@ public sealed partial class ExpandedPlayer : Page
     {
         _ = this.RunOnUIThreadAsync(() =>
         {
-            if (_uiSettings.AlbumRotate)
+            if (!_canvasState.BoundlessMode && _uiSettings.AlbumRotate)
                 //网易云音乐圆形唱片
                 RotateAnimationSet.StartAsync();
-            if (_uiSettings.ExpandAlbumBreath) ImageAlbumAni.Begin();
+            if (!_canvasState.BoundlessMode && _uiSettings.ExpandAlbumBreath) ImageAlbumAni.Begin();
             if (_luminousColorsRotateStoryBoard.Children.Count > 0) _luminousColorsRotateStoryBoard.Resume();
         });
     }
@@ -696,6 +721,7 @@ public sealed partial class ExpandedPlayer : Page
                 break;
         }
 
+        ApplyBoundlessLayout();
         UpdateControlStyle();
         if (_windowMode != ExpandedWindowMode.CoverOnly) StartLyricFade(1);
         _needsRedesign = true;
@@ -809,6 +835,12 @@ public sealed partial class ExpandedPlayer : Page
 
     private void ShiftLeftPanel(Action changeLayout)
     {
+        if (_canvasState.BoundlessMode)
+        {
+            changeLayout();
+            return;
+        }
+
         var before = GetAlbumBounds(PageContainer);
         _leftPanelShiftStoryboard?.Stop();
         _leftPanelShiftStoryboard = null;
@@ -857,9 +889,62 @@ public sealed partial class ExpandedPlayer : Page
             .TransformBounds(new Rect(0, 0, ImageAlbum.ActualWidth, ImageAlbum.ActualHeight));
     }
 
+    private void BtnToggleBoundless_Click(object sender, RoutedEventArgs e)
+    {
+        _uiSettings.ExpandedBoundlessMode = BtnToggleBoundless.IsChecked;
+    }
+
+    private void ApplyBoundlessLayout()
+    {
+        var enabled = _uiSettings.ExpandedBoundlessMode;
+        BtnToggleBoundless.IsChecked = enabled;
+        BoundlessLeft.Visibility = enabled ? LeftPanel.Visibility : Visibility.Collapsed;
+        if (_canvasState.BoundlessMode == enabled) return;
+        _canvasState.BoundlessMode = enabled;
+        _leftPanelShiftStoryboard?.Stop();
+        if (enabled)
+        {
+            if (_uiSettings.AlbumRotate) RotateAnimationSet.Stop();
+            if (_uiSettings.ExpandAlbumBreath) ImageAlbumAni.Stop();
+            ImageRotateTransform.Angle = 0;
+            LeftPanel.Children.Remove(ImageAlbum);
+            BoundlessArtwork.Children.Insert(0, ImageAlbum);
+        }
+        else
+        {
+            BoundlessArtwork.Children.Remove(ImageAlbum);
+            LeftPanel.Children.Insert(LeftPanel.Children.IndexOf(SongInfo), ImageAlbum);
+            if (_state.IsPlaying && _uiSettings.AlbumRotate) _ = RotateAnimationSet.StartAsync();
+            if (_state.IsPlaying && _uiSettings.ExpandAlbumBreath) ImageAlbumAni.Begin();
+        }
+
+        CommunityToolkit.WinUI.Effects.SetShadow(ImageAlbum, enabled ? null : AlbumCoverDropShadow);
+        ImageAlbum.Margin = new Thickness(enabled ? 0 : 20);
+        ImageAlbum.CornerRadius = new CornerRadius(enabled ? 0 : _uiSettings.AlbumRound ? 300 : 16);
+        ImageAlbum.BorderThickness = new Thickness(enabled ? 0 : _uiSettings.AlbumBorderLength);
+        ImageAlbum.HorizontalAlignment = enabled ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+        ImageAlbum.VerticalAlignment = enabled ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+        ImageAlbum.Stretch = enabled ? Stretch.UniformToFill : Stretch.Uniform;
+        _dynamicCover.UpdateLayout();
+
+        LeftPanel.VerticalAlignment = enabled ? VerticalAlignment.Bottom : VerticalAlignment.Center;
+        SongInfo.Background = enabled ? new SolidColorBrush(Colors.Transparent) : null;
+        SongTitleScrollView.IsHitTestVisible = !enabled;
+        LeftPanel.RowDefinitions[0].Height = enabled ? new GridLength(0) : new GridLength(2, GridUnitType.Star);
+        SongTitleScrollView.HorizontalAlignment = SongDetails.HorizontalContentAlignment =
+            enabled ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        TextBlockSongTitle.HorizontalTextAlignment = enabled ? TextAlignment.Left : TextAlignment.Center;
+        SongInfo.HorizontalAlignment = enabled ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+        if (!enabled)
+        {
+            SongInfo.Margin = new Thickness(20, 0, 20, 20);
+            SongInfo.Width = double.NaN;
+        }
+    }
+
     private void UpdateControlStyle()
     {
-        var apple = _uiSettings.ExpandedControlStyle == ExpandedControlStyle.Apple &&
+        var apple = (_canvasState.BoundlessMode || _uiSettings.ExpandedControlStyle == ExpandedControlStyle.Apple) &&
                     _windowMode != ExpandedWindowMode.LyricOnly;
         if (apple && ApplePlaybackControls is null)
         {
@@ -869,10 +954,12 @@ public sealed partial class ExpandedPlayer : Page
             MainGrid.SizeChanged += (_, _) => UpdateMoreButtonPlacement();
         }
 
-        ApplePlaybackControls?.Visibility = apple ? Visibility.Visible : Visibility.Collapsed;
-        LeftPanel.RowDefinitions[1].Height = apple ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
+        LeftPanel.RowDefinitions[1].Height = apple || _canvasState.BoundlessMode
+            ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
         var changed = apple != _appleControlsActive || !_chromeStateApplied;
         _appleControlsActive = apple;
+        if (!HasBoundlessCover) ResetBoundlessControls();
+        ApplyControlVisibility();
         UpdateAlbumSizeLimit();
         if (apple) SyncControlsWidth();
         if (changed) ApplyChromeState();
@@ -901,6 +988,18 @@ public sealed partial class ExpandedPlayer : Page
 
     private void UpdateAlbumSizeLimit()
     {
+        if (_canvasState.BoundlessMode)
+        {
+            var layout = BoundlessLayout.Measure(_nowWidth, _nowHeight, _windowMode);
+            BoundlessLeft.Width = layout.ColumnWidth;
+            BoundlessCover.Width = layout.CoverWidth;
+            SongInfo.Margin = new Thickness(layout.Inset, 0, layout.Inset, 12);
+            SongInfo.Width = layout.InfoWidth;
+            UpdateCoverShade();
+            ImageAlbum.MaxWidth = ImageAlbum.MaxHeight = double.PositiveInfinity;
+            return;
+        }
+
         if (!_appleControlsActive || _nowWidth <= 0 || _nowHeight <= 0)
         {
             ImageAlbum.MaxWidth = double.PositiveInfinity;
@@ -914,15 +1013,30 @@ public sealed partial class ExpandedPlayer : Page
         ImageAlbum.MaxHeight = size;
     }
 
+    private void SongInfo_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateCoverShade();
+
+    private void UpdateCoverShade()
+    {
+        if (!_canvasState.BoundlessMode || _nowHeight <= 0) return;
+        // Follow the title when the artist wraps or the playback controls change height.
+        var infoHeight = SongInfo.ActualHeight + SongInfo.Margin.Bottom + MainGrid.Margin.Bottom +
+                         PageContainer.RowDefinitions[2].ActualHeight;
+        CoverShadeMiddle.Offset = Math.Clamp(1 - infoHeight / _nowHeight, 0.1, 0.8);
+        CoverShadeStart.Offset = Math.Max(0, CoverShadeMiddle.Offset - 0.38);
+    }
+
     private void ApplyChromeState()
     {
         if (_isCleanedUp) return;
         _chromeStateApplied = true;
         var chromeVisible = !_isImmersive;
+        if (_isImmersive) ResetBoundlessControls();
+        ApplyControlVisibility();
         FadeTo(MoreBtn, chromeVisible ? 1 : 0);
-        FadeTo(ApplePlaybackControls, chromeVisible ? 1 : 0);
+        if (!HasBoundlessCover) FadeTo(ApplePlaybackControls, chromeVisible ? 1 : 0);
         if (!chromeVisible || !_appleControlsActive) SetCollapseButtonShown(false);
         MainGrid.Margin = new Thickness(0, 0, 0, _appleControlsActive ? 0 : PlaybarReservedHeight);
+        UpdateCoverShade();
         if (_surfaceStore.IsExpanded) _surfaceStore.IsPlayBarSuppressed = _appleControlsActive || _isImmersive;
     }
 
@@ -1164,6 +1278,10 @@ public sealed partial class ExpandedPlayer : Page
     {
         ViewModel.DisplayedTheme = theme;
         _canvasState.IsBrightTheme = theme.IsBright;
+        var shade = theme.IsBright ? Colors.White : Colors.Black;
+        CoverShadeStart.Color = Color.FromArgb(0, shade.R, shade.G, shade.B);
+        CoverShadeMiddle.Color = Color.FromArgb(153, shade.R, shade.G, shade.B);
+        CoverShadeEnd.Color = Color.FromArgb(217, shade.R, shade.G, shade.B);
         _surfaceStore.Theme = theme;
     }
 
@@ -1501,7 +1619,7 @@ public sealed partial class ExpandedPlayer : Page
 
     private async Task<CoverColors?> ExtractCoverColorsAsync(IRandomAccessStream stream)
     {
-        var backgroundType = _uiSettings.ExpandedPlayerBackgroundType;
+        var backgroundType = EffectiveBackgroundType;
         var lyricColor = _uiSettings.LyricColor;
         var generatorType = _uiSettings.ColorGeneratorType;
         var useLab = _lyricSettings.ImpressionistLABSpace;
@@ -1538,7 +1656,7 @@ public sealed partial class ExpandedPlayer : Page
 
     private void ApplyCoverColors(CoverColors colors)
     {
-        var backgroundType = _uiSettings.ExpandedPlayerBackgroundType;
+        var backgroundType = EffectiveBackgroundType;
         _albumMainColor = colors.MainColor;
         _coverLuminance = colors.Luminance;
         if (colors.Palette is { Count: > 0 } palette)
@@ -1726,11 +1844,11 @@ public sealed partial class ExpandedPlayer : Page
                 break;
         }
 
-        if (_uiSettings.AlbumRotate)
+        if (!_canvasState.BoundlessMode && _uiSettings.AlbumRotate)
             //网易云音乐圆形唱片
             if (_state.IsPlaying)
                 _ = RotateAnimationSet.StartAsync();
-        if (_uiSettings.ExpandAlbumBreath) ImageAlbumAni.Begin();
+        if (!_canvasState.BoundlessMode && _uiSettings.ExpandAlbumBreath) ImageAlbumAni.Begin();
 
 
         if (_bpmAniStoryboard.Children.Count > 0) _bpmAniStoryboard.Resume();
@@ -1747,7 +1865,7 @@ public sealed partial class ExpandedPlayer : Page
         switch (_uiSettings.GestureMode)
         {
             case GestureMode.RealDJ:
-                if (!_uiSettings.AlbumRound) return;
+                if (_canvasState.BoundlessMode || !_uiSettings.AlbumRound) return;
                 manipulationDeltaRotateValue = e.Delta.Rotation;
                 if (manipulationDeltaRotateValue == 0) manipulationDeltaRotateValue = e.Delta.Translation.Y;
                 ImageRotateTransform.Angle += manipulationDeltaRotateValue;
@@ -1755,7 +1873,7 @@ public sealed partial class ExpandedPlayer : Page
                     TimeSpan.FromMilliseconds((int)manipulationDeltaRotateValue) * 100));
                 break;
             case GestureMode.DJ:
-                if (!_uiSettings.AlbumRound) return;
+                if (_canvasState.BoundlessMode || !_uiSettings.AlbumRound) return;
                 manipulationDeltaRotateValue = e.Delta.Rotation;
                 if (manipulationDeltaRotateValue == 0) manipulationDeltaRotateValue = e.Delta.Translation.Y;
                 ImageRotateTransform.Angle += manipulationDeltaRotateValue;
@@ -1934,7 +2052,7 @@ public sealed partial class ExpandedPlayer : Page
         var amount = dim
             ? (float)Math.Clamp((_coverLuminance - 0.35) / 0.65 * 0.45, 0.08, MaxBackgroundDim)
             : 0f;
-        if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.Isolation)
+        if (EffectiveBackgroundType == BackgroundType.Isolation)
         {
             _isolationBackgroundLayer.SetBrightDim(dim, amount);
             dim = false;
@@ -2175,7 +2293,19 @@ public sealed partial class ExpandedPlayer : Page
 
     private void LeftPanel_Tapped(object sender, TappedRoutedEventArgs e)
     {
-        SingleViewModeToggle();
+        if (!HasBoundlessCover)
+        {
+            SingleViewModeToggle();
+            return;
+        }
+
+        // The artwork and metadata share a tap gesture. Interactive children own their input.
+        for (var target = e.OriginalSource as DependencyObject; target != null && !ReferenceEquals(target, sender);
+             target = VisualTreeHelper.GetParent(target))
+            if (target is HyperlinkButton or ExpandedPlaybackControls) return;
+
+        e.Handled = true;
+        SetBoundlessControlsExpanded(!_boundlessExpanded);
     }
 
     private void LyricView_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
@@ -2225,6 +2355,7 @@ public sealed partial class ExpandedPlayer : Page
     {
         if (_isCleanedUp) return;
         _isCleanedUp = true;
+        _boundlessHideTimer.Stop();
         _idleOverlayTimer?.Stop();
 
         _secondTickListener.Detach();

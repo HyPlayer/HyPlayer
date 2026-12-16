@@ -20,6 +20,7 @@ public sealed class ExpandedCanvasState
     public bool IsCanvasIdle { get; set; }
     public CanvasFramePacer FramePacer { get; } = new();
     public bool IsBrightTheme { get; set; }
+    public bool BoundlessMode { get; set; }
     public double LastFrameDrawMilliseconds { get; set; }
     public float RasterizationScale { get; set; } = 1;
     public float RandomValue { get; set; } = -1;

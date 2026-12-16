@@ -387,6 +387,12 @@ public partial class UISettings : SettingsBase
         set => SetSettings(nameof(ExpandedControlStyle), (int)value);
     }
 
+    public bool ExpandedBoundlessMode
+    {
+        get => GetSettings(nameof(ExpandedBoundlessMode), false);
+        set => SetSettings(nameof(ExpandedBoundlessMode), value);
+    }
+
     public bool ExpandedAutoCollapsePlaybar
     {
         get => GetSettings(nameof(ExpandedAutoCollapsePlaybar), true);

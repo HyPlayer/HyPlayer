@@ -993,6 +993,12 @@
                                                 SmallChange="1"
                                                 Value="{x:Bind Lyric.AutoHideLyricPanelLines, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
                                         </controls3:SettingsCard>
+                                        <controls3:SettingsCard Header="无界模式" Description="封面贴左铺满高度，向右渐隐至动态背景">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsOn="{x:Bind UI.ExpandedBoundlessMode, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
                                         <controls3:SettingsCard Header="背景显示设置">
                                             <ComboBox HorizontalAlignment="Right" SelectedIndex="{x:Bind UI.ExpandedPlayerBackgroundType, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}">
                                                 <ComboBoxItem Content="专辑封面模糊" />

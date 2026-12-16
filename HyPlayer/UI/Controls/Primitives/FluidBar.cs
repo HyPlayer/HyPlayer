@@ -47,6 +47,7 @@ public sealed partial class FluidBar : Grid
     private double _value;
     private double _dragValue;
     private bool _isHovering;
+    private Ellipse? _thumb;
 
     public FluidBar()
     {
@@ -76,6 +77,26 @@ public sealed partial class FluidBar : Grid
 
     public event Action<double>? ValueDragging;
     public event Action<double>? ValueCommitted;
+
+    internal void DockToBottom()
+    {
+        Height = 20;
+        _bar.Height = 6;
+        _bar.VerticalAlignment = VerticalAlignment.Bottom;
+        _bar.RenderTransformOrigin = new Point(0.5, 1);
+        _track.RadiusX = _track.RadiusY = _fill.RadiusX = _fill.RadiusY = 0;
+        _thumb = new Ellipse
+        {
+            Width = 10,
+            Height = 10,
+            Fill = BarBrush,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false
+        };
+        Children.Add(_thumb);
+    }
 
     public Brush? BarBrush
     {
@@ -119,6 +140,7 @@ public sealed partial class FluidBar : Grid
         var bar = (FluidBar)d;
         bar._track.Fill = e.NewValue as Brush;
         bar._fill.Fill = e.NewValue as Brush;
+        bar._thumb?.Fill = e.NewValue as Brush;
         bar.UpdateGlowColor();
     }
 
@@ -127,6 +149,8 @@ public sealed partial class FluidBar : Grid
         var width = _bar.ActualWidth;
         if (width <= 0) return;
         _fill.Width = width * (IsDragging ? _dragValue : _value);
+        if (_thumb is not null)
+            _thumb.Margin = new Thickness(Math.Clamp(_fill.Width - 5, 0, Math.Max(0, width - 10)), 0, 0, 0);
         UpdateGlowLayout();
     }
 
@@ -188,6 +212,7 @@ public sealed partial class FluidBar : Grid
 
     private void RefreshScale()
     {
+        _thumb?.Visibility = _isHovering || IsDragging ? Visibility.Visible : Visibility.Collapsed;
         AnimateScale(_isHovering || IsDragging || _glowing ? 1 : IdleScale);
     }
 

@@ -1,4 +1,5 @@
 using HyPlayer.Domain;
+using Windows.UI;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.UI;
 using Microsoft.Graphics.Canvas.UI.Xaml;
@@ -46,6 +47,14 @@ public sealed class LyricsLayer : IExpandedCanvasLayer
     /// <inheritdoc />
     public void Draw(ICanvasAnimatedControl sender, CanvasDrawingSession session, CanvasTimingInformation timing)
     {
+        // Tint the background before drawing text, including during lyric fades.
+        if (_state.BoundlessMode)
+        {
+            var size = sender.Size;
+            var tint = _state.IsBrightTheme ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(56, 0, 0, 0);
+            session.FillRectangle(0, 0, (float)size.Width, (float)size.Height, tint);
+        }
+
         var box = _state.LyricBox;
         if (box is null) return;
 
