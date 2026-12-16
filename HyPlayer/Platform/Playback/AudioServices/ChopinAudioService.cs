@@ -30,6 +30,8 @@ public sealed class ChopinAudioService :
     private readonly PlaybackSettings _setting;
     private readonly List<ChopinAudioTicket> _tickets = [];
     private readonly object _ticketSyncRoot = new();
+    private bool _audioGainEnabled;
+    private double _lastPrimaryGain = 1d;
     private ChopinAudioTicket? _lastPreparedTicket;
     private long _pendingFadeInTicks;
 
@@ -37,6 +39,7 @@ public sealed class ChopinAudioService :
     {
         _player = player;
         _setting = setting;
+        _audioGainEnabled = setting.EnableAudioGain;
     }
 
     public override string Id => "hyplayer.chopin";
@@ -80,29 +83,52 @@ public sealed class ChopinAudioService :
 
     public void SetAudioGainEnabled(bool enabled)
     {
-        List<ChopinAudioTicket> tickets;
         lock (_ticketSyncRoot)
         {
-            tickets = [.. _tickets];
-        }
+            _audioGainEnabled = enabled;
+            if (!enabled) _lastPrimaryGain = 1d;
 
-        foreach (var ticket in tickets)
+            // An already prepared track may need the primary track's newly enabled gain.
+            var primary = _tickets.Find(t => ReferenceEquals(t.PlaybackSource, _player.PrimaryPlaybackSource));
+            if (primary is not null)
+                _lastPrimaryGain = ResolveAudioGain(primary.MusicResource);
+
+            foreach (var ticket in _tickets)
+            {
+                try
+                {
+                    RefreshAudioGain(ticket);
+                }
+                catch (ArgumentException)
+                {
+                    // The source may already be disconnected during disposal.
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The player is shutting down.
+                }
+            }
+        }
+    }
+
+    private double ResolveAudioGain(MusicResourceBase resource) =>
+        AudioGainCalculator.Calculate(resource as IAudioGainMetadata, _audioGainEnabled, _lastPrimaryGain);
+
+    private void RefreshAudioGain(ChopinAudioTicket ticket)
+    {
+        var gain = ResolveAudioGain(ticket.MusicResource);
+        if (gain == ticket.AudioGain) return;
+        _player.SetPlaybackSourceAudioGain(gain, ticket.PlaybackSource);
+        ticket.AudioGain = gain;
+    }
+
+    private void RememberPrimaryGain(ChopinAudioTicket ticket)
+    {
+        // Preloading or playing a secondary source during a fade must not change the fallback.
+        lock (_ticketSyncRoot)
         {
-            var metadata = ticket.MusicResource as IAudioGainMetadata;
-            var audioGain = AudioGainCalculator.Calculate(metadata, enabled);
-            try
-            {
-                _player.SetPlaybackSourceAudioGain(audioGain, ticket.PlaybackSource);
-                ticket.AudioGain = audioGain;
-            }
-            catch (ArgumentException)
-            {
-                // The ticket may have been disconnected after the snapshot was taken.
-            }
-            catch (ObjectDisposedException)
-            {
-                // The player is shutting down; no connected source remains to update.
-            }
+            if (ReferenceEquals(_player.PrimaryPlaybackSource, ticket.PlaybackSource))
+                _lastPrimaryGain = ticket.AudioGain;
         }
     }
 
@@ -128,6 +154,7 @@ public sealed class ChopinAudioService :
             _player.PlayPlaybackSource(chopinTicket.PlaybackSource);
             _player.PlayAll(TimeSpan.FromTicks(Interlocked.Exchange(ref _pendingFadeInTicks, 0)));
             chopinTicket.Status = AudioTicketStatus.Playing;
+            RememberPrimaryGain(chopinTicket);
         }
 
         return Task.CompletedTask;
@@ -248,6 +275,7 @@ public sealed class ChopinAudioService :
             throw new ArgumentException("Ticket does not belong to Chopin.", nameof(ticket));
 
         _player.SetPrimaryPlaybackSource(chopinTicket.PlaybackSource);
+        RememberPrimaryGain(chopinTicket);
         return Task.CompletedTask;
     }
 
@@ -284,9 +312,6 @@ public sealed class ChopinAudioService :
         try
         {
             var targetVolume = initialVolume ?? 1d;
-            var audioGain = AudioGainCalculator.Calculate(
-                musicResource as IAudioGainMetadata,
-                _setting.EnableAudioGain);
             if (musicResource is IChopinPlaybackSourceResource chopinResource)
             {
                 source = await chopinResource.CreatePlaybackSourceAsync(ctk);
@@ -303,6 +328,9 @@ public sealed class ChopinAudioService :
             }
 
             ctk.ThrowIfCancellationRequested();
+            double audioGain;
+            lock (_ticketSyncRoot)
+                audioGain = ResolveAudioGain(musicResource);
             await _player.ConnectPlaybackSourceAsync(source, new PlaybackOptions
             {
                 AutoPlay = false,
@@ -325,6 +353,8 @@ public sealed class ChopinAudioService :
 
             lock (_ticketSyncRoot)
             {
+                // The setting or the primary source can change while the graph connects.
+                RefreshAudioGain(ticket);
                 _tickets.Add(ticket);
             }
 

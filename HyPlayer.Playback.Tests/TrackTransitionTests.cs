@@ -226,6 +226,55 @@ public sealed class TrackTransitionTests
     }
 
     [Test]
+    public async Task Missing_gain_survives_disposal_and_consecutive_track_changes()
+    {
+        var player = new DisposalTrackingPlayer();
+        var service = new ChopinAudioService(player, new PlaybackSettings());
+        service.SetAudioGainEnabled(true);
+        var previous = await service.CreateAudioTicketAsync(new GainResource(-9), true);
+        await service.PlayAudioTicketAsync(previous);
+        await service.ChangeVolumeAsync(previous, 0.2);
+        await service.DisposeAudioTicketAsync(previous);
+
+        for (var i = 0; i < 2; i++)
+        {
+            var next = await service.CreateAudioTicketAsync(new GainResource(null), true);
+            Ensure(Math.Abs(player.ConnectedGain - Math.Pow(10, -9d / 20)) < 0.000001,
+                "The next source must inherit normalization, not the outgoing fade volume.");
+            await service.PlayAudioTicketAsync(next);
+            await service.DisposeAudioTicketAsync(next);
+        }
+    }
+
+    [Test]
+    public async Task Only_promoted_tracks_replace_the_gain_used_for_preloading()
+    {
+        var player = new DisposalTrackingPlayer();
+        var service = new ChopinAudioService(player, new PlaybackSettings());
+        service.SetAudioGainEnabled(true);
+        var current = await service.CreateAudioTicketAsync(new GainResource(-9), true);
+        await service.PlayAudioTicketAsync(current);
+        var incoming = (ChopinAudioTicket)await service.GetPreparedAudioTicketAsync(new GainResource(-4));
+        await service.PlayAudioTicketAsync(incoming);
+        var before = await service.GetPreparedAudioTicketAsync(new GainResource(null));
+        Ensure(player.ConnectedGain == current.AudioGain, "A secondary source changed the fallback too early.");
+        await service.DisposeAudioTicketAsync(before);
+
+        await service.SetPrimaryAudioTicketAsync(incoming);
+        await service.DisposeAudioTicketAsync(current);
+        var after = (ChopinAudioTicket)await service.GetPreparedAudioTicketAsync(new GainResource(null));
+        Ensure(Math.Abs(player.ConnectedGain - Math.Pow(10, -4d / 20)) < 0.000001,
+            "The promoted track must become the new fallback.");
+        service.SetAudioGainEnabled(false);
+        Ensure(after.AudioGain == 1d, "Disabling normalization must restore unity.");
+        service.SetAudioGainEnabled(true);
+        Ensure(after.AudioGain == incoming.AudioGain && after.AudioGain < 1d,
+            "Re-enabling must refresh the prepared source.");
+        await service.DisposeAudioTicketAsync(after);
+        await service.DisposeAudioTicketAsync(incoming);
+    }
+
+    [Test]
     public async Task Chopin_adapter_disposal_ignores_cancellation_and_is_idempotent()
     {
         var player = new DisposalTrackingPlayer();
@@ -494,7 +543,13 @@ public sealed class TrackTransitionTests
         public PlaybackStatus GlobalPlaybackStatus => PlaybackStatus.Paused;
         public IPlaybackSource PrimaryPlaybackSource => PrimarySource;
         public Task InitializePlayer(IAudioSettings settings) => Task.CompletedTask;
-        public Task ConnectPlaybackSourceAsync(IPlaybackSource playbackSource, PlaybackOptions options, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public double ConnectedGain { get; private set; }
+        public Task ConnectPlaybackSourceAsync(IPlaybackSource playbackSource, PlaybackOptions options, CancellationToken cancellationToken = default)
+        {
+            ConnectedGain = options.AudioGain;
+            if (options.SetAsPrimarySource) PrimarySource = playbackSource;
+            return Task.CompletedTask;
+        }
         public void DisconnectPlaybackSource(IPlaybackSource playbackSource) => DisconnectCount++;
         public void RemoveAllPlaybackSource() { }
         public void PlayAll() { }
@@ -510,7 +565,7 @@ public sealed class TrackTransitionTests
         public void PlayPlaybackSource(IPlaybackSource playbackSource) { }
         public void SetPlaybackSourceSpeed(double speed, IPlaybackSource playbackSource) { }
         public double GetPlaybackSourceSpeed(IPlaybackSource playbackSource) => 1d;
-        public void SetPrimaryPlaybackSource(IPlaybackSource playbackSource) { }
+        public void SetPrimaryPlaybackSource(IPlaybackSource playbackSource) => PrimarySource = playbackSource;
         public void SetOutputVolume(double volume) { }
         public void SetPlaybackSourceOutputVolume(double volume, IPlaybackSource playbackSource) { }
         public double GetPlaybackSourceOutputVolume(IPlaybackSource playbackSource) => 1d;
@@ -531,7 +586,18 @@ public sealed class TrackTransitionTests
         public void Dispose() => DisposeCount++;
     }
 
-    private sealed class FakeMusicResource : MusicResourceBase
+    private sealed class GainResource(double? gainDb) : FakeMusicResource, IChopinPlaybackSourceResource, IAudioGainMetadata
+    {
+        public double? SuggestedVolume => null;
+        public bool SupportsAudioGain => true;
+        public double? GainDb => gainDb;
+        public double? Peak => 1d;
+
+        public Task<AudioGraphPlaybackSource?> CreatePlaybackSourceAsync(CancellationToken ctk = default) =>
+            Task.FromResult<AudioGraphPlaybackSource?>(new AudioGraphPlaybackSource(new Uri("file:///gain.mp3")));
+    }
+
+    private class FakeMusicResource : MusicResourceBase
     {
         public override Task<ResourceResultBase> GetResourceAsync(
             ResourceQualityTag? qualityTag = null,
