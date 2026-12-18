@@ -60,25 +60,40 @@ public sealed class TrackTransitionTests
     }
 
     [Test]
-    public async Task Crossfade_uses_equal_power_endpoints_and_releases_outgoing()
+    public async Task Crossfade_requests_player_ramps_and_promotes_at_midpoint()
     {
         var host = new FakeHost();
         var transition = new CrossFadeTransition();
         var context = CreateContext(
             host,
             TimeSpan.FromMinutes(3),
-            TimeSpan.FromMilliseconds(179_990),
-            TimeSpan.FromMilliseconds(30));
+            TimeSpan.FromSeconds(179));
 
         await transition.OnPositionChangedAsync(context, CancellationToken.None);
-        Ensure(host.PromoteCount == 1, "Crossfade must promote when entering its fade window.");
+        Ensure(host.PromoteCount == 0, "Crossfade must keep the outgoing track current before its midpoint.");
+        Ensure(host.IsTransitioning, "Crossfade must publish its active transition state.");
+        Ensure(host.Ramps.Count == 2, "Crossfade must request both player volume ramps.");
+        Ensure(host.Ramps.Any(ramp => ReferenceEquals(ramp.Source, host.IncomingSource) && ramp.Target == 1d),
+            "The incoming source must ramp to its target volume.");
+        Ensure(host.Ramps.Any(ramp => ReferenceEquals(ramp.Source, host.Source) && ramp.Target == 0d),
+            "The outgoing source must ramp to silence.");
+        Ensure(host.Ramps.All(ramp => ramp.Duration == TimeSpan.FromMilliseconds(1000)),
+            "Ramp duration must match the remaining playback time.");
         Ensure(host.Outgoing.LastVolume > 0.9, "Equal-power fade starts with the outgoing track audible.");
         Ensure(host.Incoming.LastVolume < 0.1, "Equal-power fade starts with the incoming track near zero.");
 
-        await Task.Delay(50);
+        context = CreateContext(host, TimeSpan.FromMinutes(3), TimeSpan.FromMilliseconds(179_499));
+        await transition.OnPositionChangedAsync(context, CancellationToken.None);
+        Ensure(host.PromoteCount == 0, "Crossfade must not promote just before its midpoint.");
+        context = CreateContext(host, TimeSpan.FromMinutes(3), TimeSpan.FromMilliseconds(179_500));
+        await transition.OnPositionChangedAsync(context, CancellationToken.None);
+        Ensure(host.PromoteCount == 1, "Crossfade must promote at its midpoint.");
+        Ensure(host.Outgoing.DisposeCount == 0, "The outgoing source must remain alive while its ramp is running.");
+        await host.CompleteRampsAsync();
         await transition.OnPositionChangedAsync(context, CancellationToken.None);
         Ensure(host.Incoming.LastVolume > 0.99, "Equal-power fade ends at the incoming target.");
         Ensure(host.Outgoing.DisposeCount == 1, "Crossfade must release the outgoing lease.");
+        Ensure(!host.IsTransitioning, "A settled crossfade must clear its transition state.");
     }
 
     [Test]
@@ -93,6 +108,22 @@ public sealed class TrackTransitionTests
 
         Ensure(host.Incoming.DisposeCount == 1, "Cancellation must release a prepared ticket.");
         Ensure(host.PromoteCount == 0, "Cancellation must not promote a prepared ticket.");
+        await transition.OnPositionChangedAsync(context, CancellationToken.None);
+        Ensure(host.PrepareCount == 2, "A cancelled source cannot be reused for a new request.");
+        await transition.CancelAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Editing_queue_before_crossfade_midpoint_keeps_current_track()
+    {
+        var host = new FakeHost();
+        var transition = new CrossFadeTransition();
+        var context = CreateContext(host, TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(179));
+        await transition.OnPositionChangedAsync(context, CancellationToken.None);
+        await transition.OnQueueChangedAsync(CancellationToken.None);
+        Ensure(host.Incoming.DisposeCount == 1, "Obsolete incoming ticket was not released.");
+        Ensure(host.Outgoing.DisposeCount == 0 && host.Outgoing.LastVolume == 1, "Current track was interrupted.");
+        Ensure(!host.IsTransitioning && host.PromoteCount == 0, "Obsolete track was promoted.");
     }
 
     [Test]
@@ -152,8 +183,10 @@ public sealed class TrackTransitionTests
         var host = new FakeHost();
         host.Incoming.FailVolumeOnCall = 2;
         var transition = new CrossFadeTransition();
-        var context = CreateContext(host, TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(155));
+        var context = CreateContext(host, TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(179));
 
+        await transition.OnPositionChangedAsync(context, CancellationToken.None);
+        context = CreateContext(host, TimeSpan.FromMinutes(3), TimeSpan.FromMilliseconds(179_500));
         await transition.OnPositionChangedAsync(context, CancellationToken.None);
         await ExpectFailureAsync(() => transition.OnTrackCompletedAsync(context, CancellationToken.None));
 
@@ -168,8 +201,10 @@ public sealed class TrackTransitionTests
         var host = new FakeHost();
         host.Outgoing.DisposeFailuresRemaining = 1;
         var transition = new CrossFadeTransition();
-        var context = CreateContext(host, TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(155));
+        var context = CreateContext(host, TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(179));
 
+        await transition.OnPositionChangedAsync(context, CancellationToken.None);
+        context = CreateContext(host, TimeSpan.FromMinutes(3), TimeSpan.FromMilliseconds(179_500));
         await transition.OnPositionChangedAsync(context, CancellationToken.None);
         await ExpectFailureAsync(() => transition.OnTrackCompletedAsync(context, CancellationToken.None));
 
@@ -194,6 +229,8 @@ public sealed class TrackTransitionTests
             TimeSpan.FromSeconds(5));
 
         await transition.OnPositionChangedAsync(context, CancellationToken.None);
+        context = CreateContext(host, TimeSpan.FromMinutes(3), TimeSpan.FromMilliseconds(179_500), TimeSpan.FromSeconds(5));
+        await transition.OnPositionChangedAsync(context, CancellationToken.None);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         await transition.CancelAsync(cancellation.Token);
@@ -202,6 +239,55 @@ public sealed class TrackTransitionTests
         Ensure(host.Outgoing.LastVolume == 0, "Cancellation must mute the outgoing ticket.");
         Ensure(host.Outgoing.PauseCount == 1, "Cancellation must pause the outgoing ticket.");
         Ensure(host.Outgoing.DisposeCount == 1, "Cancellation must release the outgoing ticket.");
+    }
+
+    [Test]
+    public async Task Missing_gain_survives_disposal_and_consecutive_track_changes()
+    {
+        var player = new DisposalTrackingPlayer();
+        var service = new ChopinAudioService(player, new PlaybackSettings());
+        service.SetAudioGainEnabled(true);
+        var previous = await service.CreateAudioTicketAsync(new GainResource(-9), true);
+        await service.PlayAudioTicketAsync(previous);
+        await service.ChangeVolumeAsync(previous, 0.2);
+        await service.DisposeAudioTicketAsync(previous);
+
+        for (var i = 0; i < 2; i++)
+        {
+            var next = await service.CreateAudioTicketAsync(new GainResource(null), true);
+            Ensure(Math.Abs(player.ConnectedGain - Math.Pow(10, -9d / 20)) < 0.000001,
+                "The next source must inherit normalization, not the outgoing fade volume.");
+            await service.PlayAudioTicketAsync(next);
+            await service.DisposeAudioTicketAsync(next);
+        }
+    }
+
+    [Test]
+    public async Task Only_promoted_tracks_replace_the_gain_used_for_preloading()
+    {
+        var player = new DisposalTrackingPlayer();
+        var service = new ChopinAudioService(player, new PlaybackSettings());
+        service.SetAudioGainEnabled(true);
+        var current = await service.CreateAudioTicketAsync(new GainResource(-9), true);
+        await service.PlayAudioTicketAsync(current);
+        var incoming = (ChopinAudioTicket)await service.GetPreparedAudioTicketAsync(new GainResource(-4));
+        await service.PlayAudioTicketAsync(incoming);
+        var before = await service.GetPreparedAudioTicketAsync(new GainResource(null));
+        Ensure(player.ConnectedGain == current.AudioGain, "A secondary source changed the fallback too early.");
+        await service.DisposeAudioTicketAsync(before);
+
+        await service.SetPrimaryAudioTicketAsync(incoming);
+        await service.DisposeAudioTicketAsync(current);
+        var after = (ChopinAudioTicket)await service.GetPreparedAudioTicketAsync(new GainResource(null));
+        Ensure(Math.Abs(player.ConnectedGain - Math.Pow(10, -4d / 20)) < 0.000001,
+            "The promoted track must become the new fallback.");
+        service.SetAudioGainEnabled(false);
+        Ensure(after.AudioGain == 1d, "Disabling normalization must restore unity.");
+        service.SetAudioGainEnabled(true);
+        Ensure(after.AudioGain == incoming.AudioGain && after.AudioGain < 1d,
+            "Re-enabling must refresh the prepared source.");
+        await service.DisposeAudioTicketAsync(after);
+        await service.DisposeAudioTicketAsync(incoming);
     }
 
     [Test]
@@ -287,7 +373,6 @@ public sealed class TrackTransitionTests
             Position = position,
             Duration = duration,
             CanPreload = duration >= TimeSpan.FromSeconds(30),
-            PlaybackRate = 1.25,
             CrossFadeDuration = crossFade ?? TimeSpan.FromSeconds(3)
         };
 
@@ -314,12 +399,46 @@ public sealed class TrackTransitionTests
     private sealed class FakeHost : ITrackTransitionHost
     {
         public FakeSource Source { get; } = new();
+        public FakeSource IncomingSource { get; } = new();
         public FakeTicket Incoming { get; } = new(new FakeSong("next"));
         public FakeTicket Outgoing { get; } = new(new FakeSong("current"));
         public bool PromoteSucceeds { get; init; } = true;
         public int PrepareCount { get; private set; }
         public int PromoteCount { get; private set; }
         public int AdvanceCount { get; private set; }
+        public bool IsTransitioning { get; private set; }
+        public List<(IPlaybackSource Source, double Target, TimeSpan Duration, TaskCompletionSource<bool> Completion)> Ramps { get; } = [];
+
+        public Task<bool> RampVolumeAsync(IPlaybackSource source, double targetVolume, TimeSpan duration)
+        {
+            var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Ramps.Add((source, targetVolume, duration, completion));
+            return completion.Task;
+        }
+
+        public double GetVolume(IPlaybackSource source) =>
+            ReferenceEquals(source, Source) ? Outgoing.LastVolume : Incoming.LastVolume;
+
+        public Task<SingleSongBase?> PeekNextAsync(TrackTransitionContext context, CancellationToken ct) =>
+            Task.FromResult<SingleSongBase?>(Incoming.Song);
+
+        public void SetTransitioning(bool transitioning) => IsTransitioning = transitioning;
+
+        public async Task<bool> TryRunExclusiveAsync(Func<Task> work)
+        {
+            await work();
+            return true;
+        }
+
+        public async Task CompleteRampsAsync()
+        {
+            foreach (var ramp in Ramps.Where(ramp => !ramp.Completion.Task.IsCompleted))
+            {
+                var ticket = ReferenceEquals(ramp.Source, Source) ? Outgoing : Incoming;
+                await ticket.SetVolumeAsync(ramp.Target);
+                ramp.Completion.SetResult(true);
+            }
+        }
 
         public Task<TransitionPreparedTrack?> PrepareNextAsync(
             TrackTransitionContext context,
@@ -332,6 +451,7 @@ public sealed class TrackTransitionTests
                 Ticket = Incoming,
                 Generation = context.Generation,
                 Source = context.Source,
+                IncomingSource = IncomingSource,
                 CurrentIndex = 0,
                 QueueRevision = 0
             });
@@ -374,7 +494,6 @@ public sealed class TrackTransitionTests
         public int DisposeFailuresRemaining { get; set; }
         public int FailVolumeOnCall { get; set; } = -1;
         public double LastVolume { get; private set; } = 1d;
-        public double LastPlaybackRate { get; private set; } = 1d;
         public CancellationToken LastPauseToken { get; private set; }
 
         public override Task PlayAsync(CancellationToken ctk = default)
@@ -408,7 +527,6 @@ public sealed class TrackTransitionTests
 
         public override Task SetPlaybackRateAsync(double playbackRate, CancellationToken ctk = default)
         {
-            LastPlaybackRate = playbackRate;
             return Task.CompletedTask;
         }
 
@@ -438,19 +556,32 @@ public sealed class TrackTransitionTests
         public PlaybackStatus GlobalPlaybackStatus => PlaybackStatus.Paused;
         public IPlaybackSource PrimaryPlaybackSource => PrimarySource;
         public Task InitializePlayer(IAudioSettings settings) => Task.CompletedTask;
-        public Task ConnectPlaybackSourceAsync(IPlaybackSource playbackSource, PlaybackOptions options) => Task.CompletedTask;
+        public double ConnectedGain { get; private set; }
+        public Task ConnectPlaybackSourceAsync(IPlaybackSource playbackSource, PlaybackOptions options)
+        {
+            ConnectedGain = options.AudioGain;
+            if (options.SetAsPrimarySource) PrimarySource = playbackSource;
+            return Task.CompletedTask;
+        }
         public void DisconnectPlaybackSource(IPlaybackSource playbackSource) => DisconnectCount++;
         public void RemoveAllPlaybackSource() { }
         public void PlayAll() { }
+        public void PlayAll(TimeSpan fadeIn) => PlayAll();
         public void PauseAll() => PauseAllCount++;
+        public Task PauseAllAsync(TimeSpan fadeOut)
+        {
+            PauseAll();
+            return Task.CompletedTask;
+        }
         public void SeekPlaybackSource(TimeSpan target, IPlaybackSource playbackSource) { }
         public void PausePlaybackSource(IPlaybackSource playbackSource) => PauseCount++;
         public void PlayPlaybackSource(IPlaybackSource playbackSource) { }
-        public void SetPlaybackSourceSpeed(double speed, IPlaybackSource playbackSource) { }
-        public double GetPlaybackSourceSpeed(IPlaybackSource playbackSource) => 1d;
-        public void SetPrimaryPlaybackSource(IPlaybackSource playbackSource) { }
+        public void SetPrimaryPlaybackSource(IPlaybackSource playbackSource) => PrimarySource = playbackSource;
         public void SetOutputVolume(double volume) { }
         public void SetPlaybackSourceOutputVolume(double volume, IPlaybackSource playbackSource) { }
+        public double GetPlaybackSourceOutputVolume(IPlaybackSource playbackSource) => 1d;
+        public Task<bool> RampPlaybackSourceVolumeAsync(IPlaybackSource playbackSource, double target, TimeSpan duration, FadeCurve curve = FadeCurve.EqualPower) =>
+            Task.FromResult(false);
         public void SetPlaybackSourceAudioGain(double audioGain, IPlaybackSource playbackSource) { }
         public Task ChangePlayerServiceImplementation(IAudioSettings settings) => Task.CompletedTask;
     }
@@ -466,7 +597,18 @@ public sealed class TrackTransitionTests
         public void Dispose() => DisposeCount++;
     }
 
-    private sealed class FakeMusicResource : MusicResourceBase
+    private sealed class GainResource(double? gainDb) : FakeMusicResource, IChopinPlaybackSourceResource, IAudioGainMetadata
+    {
+        public double? SuggestedVolume => null;
+        public bool SupportsAudioGain => true;
+        public double? GainDb => gainDb;
+        public double? Peak => 1d;
+
+        public Task<AudioGraphPlaybackSource?> CreatePlaybackSourceAsync(bool primary, CancellationToken ctk = default) =>
+            Task.FromResult<AudioGraphPlaybackSource?>(new AudioGraphPlaybackSource(new Uri("file:///gain.mp3")));
+    }
+
+    private class FakeMusicResource : MusicResourceBase
     {
         public override Task<ResourceResultBase> GetResourceAsync(
             ResourceQualityTag? qualityTag = null,
