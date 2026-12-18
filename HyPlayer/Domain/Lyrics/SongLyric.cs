@@ -1,33 +1,7 @@
 ﻿using System;
-using System.Collections.Generic;
-using System.Text.Json.Serialization;
-using ALRC.Abstraction;
 using HyPlayer.Domain.Lyrics.LyricParser.Abstraction;
 
 namespace HyPlayer.Domain.Lyrics;
-
-public class KaraokLyricInfo : PureLyricInfo
-{
-    public string KaraokLyric { get; set; }
-    public string YrTrLyrics { get; set; }
-    public string YrNeteaseRomaji { get; set; }
-}
-
-public class HyALRCLyricInfo : PureLyricInfo
-{
-    public ALRCFile ALRC { get; set; }
-}
-
-[JsonDerivedType(typeof(HyALRCLyricInfo), "ALRC")]
-[JsonDerivedType(typeof(KaraokLyricInfo), "Karaok")]
-public class PureLyricInfo
-{
-    public string PureLyrics { get; set; }
-    public string TrLyrics { get; set; }
-    public string NeteaseRomaji { get; set; }
-    public List<LyricInfoMetadata> SongMetadata { get; set; } = [];
-    public List<LyricInfoMetadata> LyricMetadata { get; set; } = [];
-}
 
 public class SongLyric
 {
