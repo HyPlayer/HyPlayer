@@ -137,9 +137,11 @@ public sealed class ChopinAudioService :
         ctk.ThrowIfCancellationRequested();
         if (ticket is ChopinAudioTicket chopinTicket)
         {
-            _player.PausePlaybackSource(chopinTicket.PlaybackSource);
+            // Stop the graph before touching its primary input. Offline rendering
+            // can hold the graph's processing lock while waiting for WASAPI.
             if (ReferenceEquals(_player.PrimaryPlaybackSource, chopinTicket.PlaybackSource))
                 _player.PauseAll();
+            _player.PausePlaybackSource(chopinTicket.PlaybackSource);
             chopinTicket.Status = AudioTicketStatus.Paused;
         }
 
@@ -284,6 +286,9 @@ public sealed class ChopinAudioService :
         ctk.ThrowIfCancellationRequested();
         if (ticket is ChopinAudioTicket chopinTicket)
         {
+            if (_player is AudioGraphPlayer { ExclusiveRequested: true, ConnectedPlaybackSourceCount: 1 }
+                && ReferenceEquals(_player.PrimaryPlaybackSource, chopinTicket.PlaybackSource))
+                _player.PauseAll();
             _player.PausePlaybackSource(chopinTicket.PlaybackSource);
             chopinTicket.Status = AudioTicketStatus.Stopped;
         }
@@ -442,6 +447,9 @@ public sealed class ChopinAudioService :
             await _player.InitializePlayer(new AudioGraphAudioSetting
             {
                 DefaultDeviceId = _setting.AudioRenderDevice,
+                ExclusiveMode = _setting.WasapiExclusive,
+                FollowSourceRate = _setting.FollowSourceRate,
+                BitPerfect = _setting.BitPerfect,
                 OutputVolume = _setting.Volume / 100d,
                 AutoFallback = true,
                 EnableFFTProcessing = _setting.EnableFFT || _setting.ShowSpectrum

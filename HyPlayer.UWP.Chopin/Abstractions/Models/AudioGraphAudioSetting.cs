@@ -12,6 +12,10 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
     {
         public string DefaultDeviceId { get; set; } = string.Empty;
         public double OutputVolume { get; set; } = 1d;
+        public bool ExclusiveMode { get; set; }
+        public bool FollowSourceRate { get; set; }
+        public bool BitPerfect { get; set; }
+        internal bool MatchRate => ExclusiveMode && (FollowSourceRate || BitPerfect);
         public bool AutoFallback { get; set; } = false;
         public bool EnableFFTProcessing { get; set; } = false;
 

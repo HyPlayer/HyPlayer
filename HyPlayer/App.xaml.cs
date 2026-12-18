@@ -36,6 +36,7 @@ using HyPlayer.PlayCore.Abstraction;
 using HyPlayer.Shell.Playback;
 using HyPlayer.UI.Playback.PlayBar;
 using HyPlayer.UI.TeachingTips;
+using HyPlayer.UWP.Chopin.Abstractions.Models;
 using Kawazu;
 using Microsoft.Gaming.XboxGameBar;
 using WinRT;
@@ -372,14 +373,15 @@ public sealed partial class App : Windows.UI.Xaml.Application
         var deferral = e.SuspendingOperation.GetDeferral();
         try
         {
-        _maintenancePause = Task.WhenAll(
-            AppDepository.Resolve<IPlaybackMemoryService>().SaveNowAsync(),
-            AppDepository.Resolve<IMemoryGovernor>().PauseAsync(),
-            DownloadedTrackIndex.StopAsync(), StorageMaintenance.StopAsync(),
-            HyPlayer.Features.Playback.AutoMix.AutoMixLog.StopAsync(), ResourceSaver.StopAsync(),
-            AppDepository.Resolve<IDynamicCoverService>().ClearCacheAsync());
-        await _maintenancePause;
-        AppDepository.Resolve<IGameBarWidgetService>().Widget?.Close();
+            AppDepository.Resolve<AudioGraphPlayer>().SetOutputSuspended(true);
+            _maintenancePause = Task.WhenAll(
+                AppDepository.Resolve<IPlaybackMemoryService>().SaveNowAsync(),
+                AppDepository.Resolve<IMemoryGovernor>().PauseAsync(),
+                DownloadedTrackIndex.StopAsync(), StorageMaintenance.StopAsync(),
+                HyPlayer.Features.Playback.AutoMix.AutoMixLog.StopAsync(), ResourceSaver.StopAsync(),
+                AppDepository.Resolve<IDynamicCoverService>().ClearCacheAsync());
+            await _maintenancePause;
+            AppDepository.Resolve<IGameBarWidgetService>().Widget?.Close();
         }
         catch (Exception ex)
         {
@@ -390,7 +392,11 @@ public sealed partial class App : Windows.UI.Xaml.Application
 
     private async void OnResuming(object sender, object args)
     {
-        try { await ResumeMaintenanceAsync(); }
+        try
+        {
+            AppDepository.Resolve<AudioGraphPlayer>().SetOutputSuspended(false);
+            await ResumeMaintenanceAsync();
+        }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine($"Application maintenance resume failed: {ex}"); }
     }
 

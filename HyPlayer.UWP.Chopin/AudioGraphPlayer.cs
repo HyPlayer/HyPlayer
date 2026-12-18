@@ -1,5 +1,6 @@
 ﻿using HyPlayer.UWP.Chopin.Abstractions.Interfaces;
 using HyPlayer.UWP.Chopin.Dsp;
+using HyPlayer.UWP.Chopin.Output;
 using HyPlayer.UWP.Chopin.Utils;
 using System;
 using System.Collections.Concurrent;
@@ -32,7 +33,10 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         private readonly ConcurrentDictionary<AudioGraphPlaybackSource, DecodedVoice> _decodedVoices = new();
         private readonly ConcurrentDictionary<AudioGraphPlaybackSource, Relocation> _relocations = new();
         private AudioGraph _defaultPlayer;
-        private AudioDeviceOutputNode _outputNode;
+        private GraphOutput _output;
+        private AudioGraphAudioSetting _audioSettings;
+        private IAudioNode _outputNode => _output?.Master;
+        private volatile bool _suspended;
         private AudioFrameOutputNode _frameOutputNode;
         private volatile bool _disposedValue;
         private readonly Timer _positionTimer = new() { AutoReset = true, Interval = 100 };
@@ -103,6 +107,8 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                 if (_outputNode == null) return;
                 _muted = value;
                 ApplyMasterGain();
+                _output.SetMuted(value || _volume == 0);
+                NotifyOutputChanged();
             }
         }
 
@@ -117,6 +123,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                 if (ReferenceEquals(source, _primaryPlaybackSource)) return;
                 _primaryPlaybackSource = source;
                 OnPrimaryPlaybackSourceChanged?.Invoke(source);
+                NotifyOutputChanged();
                 UpdateSmtcTimeline();
             }
         }
@@ -197,34 +204,37 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                     return;
 
                 AudioGraph newGraph = null;
-                AudioDeviceOutputNode newOutputNode = null;
+                GraphOutput newOutput = null;
                 AudioFrameOutputNode newFrameOutputNode = null;
                 try
                 {
-                    (newGraph, newOutputNode) = await CreateGraphAsync(audioGraphSetting);
+                    (newGraph, newOutput) = await CreateGraphAsync(audioGraphSetting);
+                    var newOutputNode = newOutput.Master;
                     var encodingProperties = newOutputNode.EncodingProperties.Copy();
                     encodingProperties.ChannelCount = 1;
                     newFrameOutputNode = newGraph.CreateFrameOutputNode(encodingProperties);
                     newFrameOutputNode.Stop();
                     _volume = audioGraphSetting.OutputVolume;
-                    _outputNode = newOutputNode;
+                    _output = newOutput;
+                    _audioSettings = audioGraphSetting;
                     _frameOutputNode = newFrameOutputNode;
                     ApplyMasterGain();
-                    _currentDeviceId = audioGraphSetting.ResolvedDeviceId;
+                    _currentDeviceId = _output.DeviceId;
                     _enableFftProcessing = settings.EnableFFTProcessing;
                     newGraph.UnrecoverableErrorOccurred += GraphOnUnrecoverableErrorOccurred;
                     Volatile.Write(ref _defaultPlayer, newGraph);
                     RefreshCallbacks();
                     _positionTimer.Start();
 
+                    NotifyOutputChanged();
                     newGraph = null;
-                    newOutputNode = null;
+                    newOutput = null;
                     newFrameOutputNode = null;
                 }
                 catch
                 {
                     newFrameOutputNode?.Dispose();
-                    newOutputNode?.Dispose();
+                    newOutput?.Dispose();
                     newGraph?.Dispose();
                     throw;
                 }
@@ -244,19 +254,87 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             OnDeviceLost?.Invoke(args.Error);
         }
 
-        private static async Task<(AudioGraph graph, AudioDeviceOutputNode output)> CreateGraphAsync(AudioGraphAudioSetting audioGraphSetting)
+        public event Action OutputChanged;
+        public bool ExclusiveRequested => _output?.ExclusiveRequested == true;
+        public bool BitPerfectRequested => _output?.BitPerfectRequested == true;
+        internal bool BitPerfectConfigured => _output?.Direct == true;
+        public bool IsBitPerfectActive => IsExclusiveActive && BitPerfectConfigured && !_muted && _volume != 0;
+        public uint SourceSampleRate => _primaryPlaybackSource?.Format.Rate ?? 0;
+        public bool IsExclusiveActive => _output?.Renderer?.ActiveFormat != null;
+        public int? ExclusiveFailure => _output?.Failure;
+        public int ExclusiveBitDepth => _output?.Renderer?.ActiveFormat?.ValidBits ?? 0;
+        public bool ExclusiveFloat => _output?.Renderer?.ActiveFormat?.Floating == true;
+
+        private void NotifyOutputChanged() => OutputChanged?.Invoke();
+
+        public void SetOutputSuspended(bool suspended)
         {
-            var setting = await audioGraphSetting.GetAudioGraphSettingsAsync();
-            var graphResult = await AudioGraph.CreateAsync(setting);
-            if (graphResult.Status != AudioGraphCreationStatus.Success)
-                throw graphResult.ExtendedError;
-            var outputResult = await graphResult.Graph.CreateDeviceOutputNodeAsync();
-            if (outputResult.Status != AudioDeviceNodeCreationStatus.Success)
+            _suspended = suspended;
+            _output?.SetSuspended(suspended);
+        }
+
+        private async Task<(AudioGraph graph, GraphOutput output)> CreateGraphAsync(AudioGraphAudioSetting settings,
+            SourceFormat source = default)
+        {
+            var setting = await settings.GetAudioGraphSettingsAsync();
+            var deviceId = setting.PrimaryRenderDevice?.Id ?? settings.ResolvedDeviceId;
+            var requested = setting;
+            uint rate = settings.MatchRate && source.Rate != 0
+                ? await Task.Run(() => ExclusiveStream.ChooseGraphRate(deviceId, source.Rate))
+                : 0;
+            if (rate != 0)
             {
-                graphResult.Graph.Dispose();
-                throw outputResult.ExtendedError;
+                requested = new AudioGraphSettings(Windows.Media.Render.AudioRenderCategory.Media)
+                {
+                    EncodingProperties = DecodedVoice.Format(rate)
+                };
+                if (setting.PrimaryRenderDevice != null) requested.PrimaryRenderDevice = setting.PrimaryRenderDevice;
             }
-            return (graphResult.Graph, outputResult.DeviceOutputNode);
+            var graphResult = await AudioGraph.CreateAsync(requested);
+            if (requested != setting && graphResult.Status != AudioGraphCreationStatus.Success)
+                graphResult = await AudioGraph.CreateAsync(setting);
+            if (graphResult.Status != AudioGraphCreationStatus.Success)
+                throw graphResult.ExtendedError ?? new InvalidOperationException(graphResult.Status.ToString());
+            var graph = graphResult.Graph;
+            try
+            {
+                var output = new GraphOutput(graph, deviceId,
+                    source, settings.ExclusiveMode && settings.BitPerfect, OnRendererChanged);
+                await output.InitializeAsync(settings.ExclusiveMode);
+                output.SetMuted(_muted || (PlayerCreated ? _volume : settings.OutputVolume) == 0);
+                output.SetSuspended(_suspended);
+                return (graph, output);
+            }
+            catch
+            {
+                graph.Dispose();
+                throw;
+            }
+        }
+
+        private async void OnRendererChanged(GraphOutput output, ExclusiveRenderer renderer, Exception failure)
+        {
+            await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_disposedValue || output != _output || renderer != output.Renderer) return;
+                if (failure != null)
+                {
+                    Debug.WriteLine($"WASAPI exclusive failed: {failure}");
+                    await output.UseSharedAsync(failure).ConfigureAwait(false);
+                }
+                NotifyOutputChanged();
+            }
+            catch (Exception error)
+            {
+                Debug.WriteLine($"Audio output recovery failed: {error}");
+                _currentDeviceId = string.Empty;
+                OnDeviceLost?.Invoke(AudioGraphUnrecoverableError.AudioDeviceLost);
+            }
+            finally
+            {
+                _lifecycleGate.Release();
+            }
         }
 
         private void GraphOnQuantumStarted(AudioGraph sender, object args)
@@ -492,6 +570,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public MixRenderer CreateMixRenderer(IMixPumpSource source)
         {
             ThrowExceptionIfDisposed();
+            if (_audioSettings.MatchRate) throw new InvalidOperationException("Source-rate output requires a single track.");
             var graph = _defaultPlayer;
             var properties = Windows.Media.MediaProperties.AudioEncodingProperties.CreatePcm(graph.EncodingProperties.SampleRate, 2, 32);
             properties.Subtype = Windows.Media.MediaProperties.MediaEncodingSubtypes.Float;
@@ -575,198 +654,33 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             await _lifecycleGate.WaitAsync();
             try
             {
-                if (_defaultPlayer == null || _currentDeviceId == audioGraphSetting.ResolvedDeviceId)
-                    return;
-
-                _positionTimer.Stop();
-                var oldPlayer = _defaultPlayer;
-                var oldOutputNode = _outputNode;
-                var oldNodes = _audioInputNodes.ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
-                AudioGraph newPlayer = null;
-                AudioDeviceOutputNode newOutputNode = null;
-                AudioFrameOutputNode newFrameOutputNode = null;
-                var newNodes = new ConcurrentDictionary<AudioGraphPlaybackSource, MediaSourceAudioInputNode>();
-                var newBuses = new ConcurrentDictionary<AudioGraphPlaybackSource, AudioSubmixNode>();
-                var committed = false;
-                var pendingRelocations = new List<(AudioGraphPlaybackSource Source, Relocation Request)>();
-                var keptSources = new HashSet<AudioGraphPlaybackSource>();
-                var keptVoices = new List<(DecodedVoice Voice, AudioSubmixNode Bus, AudioFrameInputNode Render)>();
-
-                try
+                if (_defaultPlayer == null || _disposedValue) return;
+                if (_currentDeviceId == audioGraphSetting.ResolvedDeviceId && !string.IsNullOrEmpty(_currentDeviceId))
                 {
-                    // 创建新的 AudioGraph
-                    (newPlayer, newOutputNode) = await CreateGraphAsync(audioGraphSetting);
-
-                    try
+                    if (_output.ExclusiveRequested == audioGraphSetting.ExclusiveMode &&
+                        _audioSettings.MatchRate == audioGraphSetting.MatchRate &&
+                        BitPerfectRequested == (audioGraphSetting.ExclusiveMode && audioGraphSetting.BitPerfect)) return;
+                    if (!audioGraphSetting.ExclusiveMode && !_audioSettings.MatchRate)
                     {
-                        oldPlayer.Stop();
+                        await _output.UseSharedAsync();
+                        _audioSettings = audioGraphSetting;
+                        NotifyOutputChanged();
+                        return;
                     }
-                    catch
-                    {
-                    }
-                    DetachCallbacks();
-                    oldPlayer.UnrecoverableErrorOccurred -= GraphOnUnrecoverableErrorOccurred;
-                    newOutputNode.OutgoingGain = oldOutputNode.OutgoingGain;
-
-                    var encodingProperties = newOutputNode.EncodingProperties.Copy();
-                    encodingProperties.ChannelCount = 1;
-                    newFrameOutputNode = newPlayer.CreateFrameOutputNode(encodingProperties);
-                    newFrameOutputNode.Stop();
-
-                    // 转移所有播放源
-                    var newNodesReverse = new ConcurrentDictionary<MediaSourceAudioInputNode, AudioGraphPlaybackSource>();
-                    var sameRate = newPlayer.EncodingProperties.SampleRate == oldPlayer.EncodingProperties.SampleRate;
-
-                    foreach (var (source, oldNode) in oldNodes)
-                    {
-                        if (_decodedVoices.TryGetValue(source, out var decoded))
-                        {
-                            if (sameRate && TryCreateVoiceOutput(newPlayer, newOutputNode, newFrameOutputNode, out var keptBus, out var keptRender))
-                            {
-                                newBuses[source] = keptBus;
-                                keptBus.OutgoingGain = _playbackSourceGainStates.TryGetValue(source, out var keptGain) ? keptGain.GetOutgoingGain() : 1;
-                                newNodes[source] = oldNode;
-                                newNodesReverse[oldNode] = source;
-                                keptSources.Add(source);
-                                keptVoices.Add((decoded, keptBus, keptRender));
-                                continue;
-                            }
-
-                            var request = new Relocation { Speed = decoded.Speed, PreservePitch = decoded.PreservePitch };
-                            if (_relocations.TryAdd(source, request)) pendingRelocations.Add((source, request));
-                        }
-
-                        // 捕获旧节点状态
-                        var position = PositionOf(source, oldNode);
-                        var gain = _playbackSourceGainStates.TryGetValue(source, out var gainState)
-                            ? gainState.GetOutgoingGain()
-                            : oldNode.OutgoingGain;
-                        var factor = SpeedOf(source, oldNode);
-                        var effects = oldNode.EffectDefinitions.ToList();
-
-                        // 清理旧节点
-                        UnsubscribeCompletion(oldNode);
-                        if (_decodedVoices.TryRemove(source, out var replaced))
-                        {
-                            replaced.Completed -= OnVoiceCompleted;
-                            replaced.Dispose();
-                            replaced.Render.Dispose();
-                        }
-                        else
-                        {
-                            oldNode.Dispose();
-                        }
-                        source.PlaybackSource?.Reset();
-
-                        // 准备播放源
-                        if (source.PlaybackSource == null)
-                            await source.CreatePlaybackSource();
-                        await source.PlaybackSource?.OpenAsync();
-
-                        // 在新图中创建节点
-                        var createResult = await newPlayer.CreateMediaSourceAudioInputNodeAsync(source.PlaybackSource);
-                        if (createResult.Status != MediaSourceAudioInputNodeCreationStatus.Success)
-                            throw createResult.ExtendedError;
-                        var newNode = createResult.Node;
-                        newNodes[source] = newNode;
-                        newNodesReverse[newNode] = source;
-
-                        // 应用状态
-                        newNode.PlaybackSpeedFactor = factor;
-                        var bus = newPlayer.CreateSubmixNode();
-                        newBuses[source] = bus;
-                        bus.OutgoingGain = gain;
-                        bus.AddOutgoingConnection(newOutputNode);
-                        bus.AddOutgoingConnection(newFrameOutputNode);
-                        newNode.AddOutgoingConnection(bus);
-                        newNode.MediaSourceCompleted += OnMediaSourceCompleted;
-
-                        // 应用效果
-                        foreach (var effect in effects)
-                        {
-                            newNode.EffectDefinitions.Add(effect);
-                        }
-
-                        // 恢复位置并开始
-                        await Task.Delay(250);
-                        newNode.Seek(position);
-                        newNode.Start();
-
-                    }
-
-                    // 替换为新图
-                    _defaultPlayer = newPlayer;
-                    newPlayer.UnrecoverableErrorOccurred += GraphOnUnrecoverableErrorOccurred;
-                    _enableFftProcessing = settings.EnableFFTProcessing;
-                    _outputNode = newOutputNode;
-                    _frameOutputNode = newFrameOutputNode;
-                    _audioInputNodes.Clear();
-                    foreach (var kvp in newNodes) _audioInputNodes.TryAdd(kvp.Key, kvp.Value);
-                    _audioInputNodesReverseDictionary.Clear();
-                    foreach (var kvp in newNodesReverse) _audioInputNodesReverseDictionary.TryAdd(kvp.Key, kvp.Value);
-                    var pitchSources = _pitchCorrectors.Keys.ToList();
-                    foreach (var stale in _pitchCorrectors.Values) stale.Dispose();
-                    _pitchCorrectors.Clear();
-                    _voiceBuses.Clear();
-                    foreach (var kvp in newBuses) _voiceBuses.TryAdd(kvp.Key, kvp.Value);
-                    foreach (var (voice, voiceBus, render) in keptVoices)
-                    {
-                        voice.Rebind(render, voiceBus, newOutputNode).Dispose();
-                        render.Start();
-                    }
-                    foreach (var pitchSource in pitchSources)
-                    {
-                        if (_audioInputNodes.TryGetValue(pitchSource, out var pitchNode) && Math.Abs(pitchNode.PlaybackSpeedFactor - 1) > 0.001)
-                            AttachPitchCorrector(pitchSource, pitchNode, pitchNode.PlaybackSpeedFactor);
-                    }
-                    lock (_taps)
-                    {
-                        _taps.Clear();
-                        _tapSources.Clear();
-                    }
-
-                    ShutdownMixRenderers(true);
-                    RefreshCallbacks();
-
-                    _currentDeviceId = audioGraphSetting.ResolvedDeviceId;
-                    if (GlobalPlaybackStatus == PlaybackStatus.Playing) newPlayer.Start();
-                    committed = true;
-                    foreach (var (source, request) in pendingRelocations) _ = RelocateAsync(source, request);
-
-                    OnGraphRebuilt?.Invoke();
+                    // Once a device node has driven an AudioGraph, disposing it does not
+                    // reliably restore offline processing. Migrate to a fresh graph.
                 }
-                finally
+
+                if (audioGraphSetting.MatchRate && ConnectedPlaybackSourceCount > 1)
+                    throw new InvalidOperationException("请在混音结束后切换跟随音源采样率。");
+                SourceFormat format = default;
+                if (audioGraphSetting.MatchRate && _primaryPlaybackSource is { } current)
                 {
-                    if (committed)
-                    {
-                        oldPlayer.Dispose();
-                    }
-                    else
-                    {
-                        foreach (var (source, _) in pendingRelocations) _relocations.TryRemove(source, out _);
-                        foreach (var (source, node) in newNodes)
-                        {
-                            if (keptSources.Contains(source)) continue;
-                            try { node.MediaSourceCompleted -= OnMediaSourceCompleted; } catch { }
-                            if (newBuses.TryGetValue(source, out var bus))
-                                try { node.RemoveOutgoingConnection(bus); } catch { }
-                            try { node.Dispose(); } catch { }
-                        }
-
-                        foreach (var (_, _, render) in keptVoices) render.Dispose();
-                        foreach (var bus in newBuses.Values)
-                        {
-                            try { bus.Dispose(); } catch { }
-                        }
-
-                        RefreshCallbacks();
-
-                        newOutputNode?.Dispose();
-                        newFrameOutputNode?.Dispose();
-                        newPlayer?.Dispose();
-                    }
-                    _positionTimer.Start();
+                    if (current.Format.Rate == 0 && PrimaryAudioInputNode is { } node)
+                        current.Format = SourceFormat.From(node.EncodingProperties);
+                    format = current.Format;
                 }
+                await RebuildGraphAsync(audioGraphSetting, format);
             }
             finally
             {
@@ -774,7 +688,216 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             }
         }
 
-        private static bool TryCreateVoiceOutput(AudioGraph graph, AudioDeviceOutputNode output, AudioFrameOutputNode frameOutput,
+        // Called under _lifecycleGate both for device changes and before the next
+        // primary track is attached. Never change rates for a preloaded voice.
+        private async Task RebuildGraphAsync(AudioGraphAudioSetting audioGraphSetting, SourceFormat format)
+        {
+            _positionTimer.Stop();
+            var oldPlayer = _defaultPlayer;
+            var oldOutput = _output;
+            var oldOutputNode = _outputNode;
+            var oldNodes = _audioInputNodes.ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
+            AudioGraph newPlayer = null;
+            GraphOutput newOutput = null;
+            AudioFrameOutputNode newFrameOutputNode = null;
+            var newNodes = new ConcurrentDictionary<AudioGraphPlaybackSource, MediaSourceAudioInputNode>();
+            var newBuses = new ConcurrentDictionary<AudioGraphPlaybackSource, AudioSubmixNode>();
+            var committed = false;
+            var pendingRelocations = new List<(AudioGraphPlaybackSource Source, Relocation Request)>();
+            var keptSources = new HashSet<AudioGraphPlaybackSource>();
+            var keptVoices = new List<(DecodedVoice Voice, AudioSubmixNode Bus, AudioFrameInputNode Render)>();
+
+            try
+            {
+                // AudioGraph.CreateAsync probes the render endpoint even for a graph
+                // without a device node. Release our WASAPI client before that probe.
+                // Snapshot audible positions while the old queue latency is available.
+                Dictionary<AudioGraphPlaybackSource, TimeSpan> positions = null;
+                if (oldOutput.Renderer != null)
+                {
+                    positions = oldNodes.ToDictionary(pair => pair.Key, pair => PositionOf(pair.Key, pair.Value));
+                    oldOutput.Stop();
+                }
+                (newPlayer, newOutput) = await CreateGraphAsync(audioGraphSetting, format);
+                var newOutputNode = newOutput.Master;
+
+                if (positions == null)
+                {
+                    try { oldOutput.Stop(); }
+                    catch (Exception error) { Debug.WriteLine($"Stopping the previous audio graph failed: {error}"); }
+                }
+                DetachCallbacks();
+                oldPlayer.UnrecoverableErrorOccurred -= GraphOnUnrecoverableErrorOccurred;
+                newOutputNode.OutgoingGain = oldOutputNode.OutgoingGain;
+
+                var encodingProperties = newOutputNode.EncodingProperties.Copy();
+                encodingProperties.ChannelCount = 1;
+                newFrameOutputNode = newPlayer.CreateFrameOutputNode(encodingProperties);
+                newFrameOutputNode.Stop();
+
+                // 转移所有播放源
+                var newNodesReverse = new ConcurrentDictionary<MediaSourceAudioInputNode, AudioGraphPlaybackSource>();
+                var sameRate = newPlayer.EncodingProperties.SampleRate == oldPlayer.EncodingProperties.SampleRate;
+
+                foreach (var (source, oldNode) in oldNodes)
+                {
+                    if (_decodedVoices.TryGetValue(source, out var decoded))
+                    {
+                        if (!newOutput.Direct && sameRate && TryCreateVoiceOutput(newPlayer, newOutputNode, newFrameOutputNode, out var keptBus, out var keptRender))
+                        {
+                            newBuses[source] = keptBus;
+                            keptBus.OutgoingGain = _playbackSourceGainStates.TryGetValue(source, out var keptGain) ? keptGain.GetOutgoingGain() : 1;
+                            newNodes[source] = oldNode;
+                            newNodesReverse[oldNode] = source;
+                            keptSources.Add(source);
+                            keptVoices.Add((decoded, keptBus, keptRender));
+                            continue;
+                        }
+
+                        var request = new Relocation { Speed = decoded.Speed, PreservePitch = decoded.PreservePitch };
+                        if (!newOutput.Direct && _relocations.TryAdd(source, request)) pendingRelocations.Add((source, request));
+                    }
+
+                    // 捕获旧节点状态
+                    var position = positions != null ? positions[source] : PositionOf(source, oldNode);
+                    var gain = _playbackSourceGainStates.TryGetValue(source, out var gainState)
+                        ? gainState.GetOutgoingGain()
+                        : oldNode.OutgoingGain;
+                    var factor = SpeedOf(source, oldNode);
+                    var effects = oldNode.EffectDefinitions.ToList();
+
+                    // 清理旧节点
+                    UnsubscribeCompletion(oldNode);
+                    if (_decodedVoices.TryRemove(source, out var replaced))
+                    {
+                        replaced.Completed -= OnVoiceCompleted;
+                        replaced.Dispose();
+                        replaced.Render.Dispose();
+                    }
+                    else
+                    {
+                        oldNode.Dispose();
+                    }
+                    source.PlaybackSource?.Reset();
+
+                    // 准备播放源
+                    if (source.PlaybackSource == null)
+                        await source.CreatePlaybackSource();
+                    await source.PlaybackSource?.OpenAsync();
+
+                    // 在新图中创建节点
+                    var createResult = await newPlayer.CreateMediaSourceAudioInputNodeAsync(source.PlaybackSource);
+                    if (createResult.Status != MediaSourceAudioInputNodeCreationStatus.Success)
+                        throw createResult.ExtendedError;
+                    var newNode = createResult.Node;
+                    newNodes[source] = newNode;
+                    newNodesReverse[newNode] = source;
+
+                    // 应用状态
+                    newNode.PlaybackSpeedFactor = newOutput.Direct ? 1 : factor;
+                    var bus = newPlayer.CreateSubmixNode();
+                    newBuses[source] = bus;
+                    bus.OutgoingGain = gain;
+                    bus.AddOutgoingConnection(newOutputNode);
+                    bus.AddOutgoingConnection(newFrameOutputNode);
+                    newNode.AddOutgoingConnection(bus);
+                    newOutput.ConnectDirect(newNode);
+                    newNode.MediaSourceCompleted += OnMediaSourceCompleted;
+
+                    // 应用效果
+                    foreach (var effect in effects)
+                    {
+                        if (!newOutput.Direct) newNode.EffectDefinitions.Add(effect);
+                    }
+
+                    // 恢复位置并开始
+                    await Task.Delay(250);
+                    newNode.Seek(position);
+                    if (source.PlaybackStatus == PlaybackStatus.Paused) newNode.Stop();
+                    else newNode.Start();
+
+                }
+
+                // 替换为新图
+                _defaultPlayer = newPlayer;
+                newPlayer.UnrecoverableErrorOccurred += GraphOnUnrecoverableErrorOccurred;
+                _enableFftProcessing = audioGraphSetting.EnableFFTProcessing;
+                _output = newOutput;
+                _audioSettings = audioGraphSetting;
+                _frameOutputNode = newFrameOutputNode;
+                _audioInputNodes.Clear();
+                foreach (var kvp in newNodes) _audioInputNodes.TryAdd(kvp.Key, kvp.Value);
+                _audioInputNodesReverseDictionary.Clear();
+                foreach (var kvp in newNodesReverse) _audioInputNodesReverseDictionary.TryAdd(kvp.Key, kvp.Value);
+                var pitchSources = _pitchCorrectors.Keys.ToList();
+                foreach (var stale in _pitchCorrectors.Values) stale.Dispose();
+                _pitchCorrectors.Clear();
+                _voiceBuses.Clear();
+                foreach (var kvp in newBuses) _voiceBuses.TryAdd(kvp.Key, kvp.Value);
+                foreach (var (voice, voiceBus, render) in keptVoices)
+                {
+                    voice.Rebind(render, voiceBus, newOutputNode).Dispose();
+                    render.Start();
+                }
+                foreach (var pitchSource in pitchSources)
+                {
+                    if (_audioInputNodes.TryGetValue(pitchSource, out var pitchNode) && Math.Abs(pitchNode.PlaybackSpeedFactor - 1) > 0.001)
+                        AttachPitchCorrector(pitchSource, pitchNode, pitchNode.PlaybackSpeedFactor);
+                }
+                lock (_taps)
+                {
+                    _taps.Clear();
+                    _tapSources.Clear();
+                }
+
+                ShutdownMixRenderers(true);
+                RefreshCallbacks();
+
+                _currentDeviceId = _output.DeviceId;
+                committed = true;
+                foreach (var (source, request) in pendingRelocations) _ = RelocateAsync(source, request);
+
+                NotifyOutputChanged();
+                OnGraphRebuilt?.Invoke();
+            }
+            finally
+            {
+                if (committed)
+                {
+                    oldOutput.Dispose();
+                    oldPlayer.Dispose();
+                    if (GlobalPlaybackStatus == PlaybackStatus.Playing) newOutput.Start();
+                }
+                else
+                {
+                    foreach (var (source, _) in pendingRelocations) _relocations.TryRemove(source, out _);
+                    foreach (var (source, node) in newNodes)
+                    {
+                        if (keptSources.Contains(source)) continue;
+                        try { node.MediaSourceCompleted -= OnMediaSourceCompleted; } catch { }
+                        if (newBuses.TryGetValue(source, out var bus))
+                            try { node.RemoveOutgoingConnection(bus); } catch { }
+                        try { node.Dispose(); } catch { }
+                    }
+
+                    foreach (var (_, _, render) in keptVoices) render.Dispose();
+                    foreach (var bus in newBuses.Values)
+                    {
+                        try { bus.Dispose(); } catch { }
+                    }
+
+                    RefreshCallbacks();
+
+                    newOutput?.Dispose();
+                    newFrameOutputNode?.Dispose();
+                    newPlayer?.Dispose();
+                    if (GlobalPlaybackStatus == PlaybackStatus.Playing) oldOutput.Start();
+                }
+                _positionTimer.Start();
+            }
+        }
+
+        private static bool TryCreateVoiceOutput(AudioGraph graph, IAudioNode output, AudioFrameOutputNode frameOutput,
             out AudioSubmixNode bus, out AudioFrameInputNode render)
         {
             bus = null;
@@ -813,6 +936,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             }
 
             var player = _defaultPlayer;
+            _output?.Dispose();
             CancelAllRamps();
             ShutdownMixRenderers(false);
             DetachCallbacks();
@@ -896,13 +1020,13 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
 
             var wasPlaying = GlobalPlaybackStatus == PlaybackStatus.Playing;
             Interlocked.Increment(ref _transportVersion);
-            if (fadeIn > TimeSpan.Zero)
+            if (fadeIn > TimeSpan.Zero && !_output.Direct)
                 _ = RampMasterAsync(wasPlaying ? _masterFade : 0, 1, fadeIn);
             else if (!wasPlaying || IsMasterFadingOut())
                 CancelMasterRamp(1);
 
             if (!wasPlaying)
-                _defaultPlayer.Start();
+                _output.Start();
             UpdateGlobalPlaybackStatus(PlaybackStatus.Playing);
         }
 
@@ -913,7 +1037,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
 
             Interlocked.Increment(ref _transportVersion);
             if (GlobalPlaybackStatus != PlaybackStatus.Paused)
-                _defaultPlayer.Stop();
+                _output.Stop();
             CancelMasterRamp(1);
             UpdateGlobalPlaybackStatus(PlaybackStatus.Paused);
         }
@@ -922,7 +1046,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         {
             ThrowExceptionIfDisposed();
             if (_defaultPlayer == null || GlobalPlaybackStatus != PlaybackStatus.Playing) return;
-            if (fadeOut <= TimeSpan.Zero)
+            if (fadeOut <= TimeSpan.Zero || _output.Direct)
             {
                 PauseAll();
                 return;
@@ -972,7 +1096,9 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                 target = TimeSpan.FromMilliseconds(value);
             }
 
-            Route(source, node, n => n.Seek(target), v => v.Seek(target), r => r.Position = target);
+            void Seek() => Route(source, node, n => n.Seek(target), v => v.Seek(target), r => r.Position = target);
+            if (ReferenceEquals(playbackSource, PrimaryPlaybackSource)) _output.Seek(Seek);
+            else Seek();
             if (!ReferenceEquals(playbackSource, PrimaryPlaybackSource))
                 return;
 
@@ -1022,8 +1148,14 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             ThrowExceptionIfDisposed();
             if (_outputNode != null)
             {
+                var muteChanged = (_volume == 0) != (volume == 0);
                 _volume = volume;
                 ApplyMasterGain();
+                if (muteChanged)
+                {
+                    _output.SetMuted(_muted || volume == 0);
+                    NotifyOutputChanged();
+                }
             }
         }
 
@@ -1185,6 +1317,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public void SetPlaybackSourceSpeed(double speed, IPlaybackSource playbackSource)
         {
             ThrowExceptionIfDisposed();
+            if (_output?.Direct == true) return;
             var node = GetAudioInputNodeOrThrow(playbackSource);
             Route((AudioGraphPlaybackSource)playbackSource, node, n => n.PlaybackSpeedFactor = speed,
                 v => v.SetSpeed(speed, v.PreservePitch), r => r.Speed = speed);
@@ -1193,6 +1326,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public void SetUserPlaybackSpeed(double speed, IPlaybackSource playbackSource, bool preservePitch)
         {
             ThrowExceptionIfDisposed();
+            if (_output?.Direct == true) return;
             var node = GetAudioInputNodeOrThrow(playbackSource);
             var source = (AudioGraphPlaybackSource)playbackSource;
             if (_relocations.TryGetValue(source, out var relocation))
@@ -1341,6 +1475,15 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
 
         private TimeSpan PositionOf(AudioGraphPlaybackSource source, MediaSourceAudioInputNode node)
         {
+            var position = GraphPositionOf(source, node);
+            if (_output?.Renderer is not { } renderer || source.PlaybackStatus != PlaybackStatus.Playing)
+                return position;
+            var latency = renderer.Latency * SpeedOf(source, node);
+            return position > latency ? position - latency : TimeSpan.Zero;
+        }
+
+        private TimeSpan GraphPositionOf(AudioGraphPlaybackSource source, MediaSourceAudioInputNode node)
+        {
             if (_relocations.TryGetValue(source, out var relocation))
             {
                 lock (relocation)
@@ -1453,8 +1596,19 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                 await source.CreatePlaybackSource();
             cancellationToken.ThrowIfCancellationRequested();
 
+            if (_audioSettings.MatchRate)
+            {
+                if (!_audioInputNodes.IsEmpty)
+                    throw new InvalidOperationException("Source-rate output requires a single track.");
+                var format = await SourceFormat.ReadAsync(source.PlaybackSource, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_output.Source != format || _output.Failure.HasValue)
+                    await RebuildGraphAsync(_audioSettings, format);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             DecodedVoice voice = null;
-            if (options.PreservePitch && Math.Abs(options.Speed - 1) > 0.001 && TimeStretcher.IsAvailable)
+            if (!_output.Direct && options.PreservePitch && Math.Abs(options.Speed - 1) > 0.001 && TimeStretcher.IsAvailable)
             {
                 try
                 {
@@ -1491,7 +1645,16 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                     throw nodeResult.ExtendedError;
 
                 node = nodeResult.Node;
-                if (Math.Abs(options.Speed - 1) > 0.001) node.PlaybackSpeedFactor = options.Speed;
+                if (!_output.Direct && Math.Abs(options.Speed - 1) > 0.001) node.PlaybackSpeedFactor = options.Speed;
+            }
+
+            // A fixed-rate graph has no source descriptor of its own. Retain the
+            // track's native format across mode switches and failed graph probes.
+            source.Format = _audioSettings.MatchRate ? _output.Source : default;
+            if (source.Format.Rate == 0)
+            {
+                try { source.Format = SourceFormat.From(node.EncodingProperties); }
+                catch (COMException error) { Debug.WriteLine($"Audio track format unavailable: {error}"); }
             }
 
             // 配置节点
@@ -1508,6 +1671,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             else
             {
                 node.AddOutgoingConnection(bus);
+                _output.ConnectDirect(node);
                 node.MediaSourceCompleted += OnMediaSourceCompleted;
             }
 
@@ -1519,7 +1683,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             _playbackSourceGainStates.TryAdd(source, gainState);
             if (voice != null)
                 voice.Start(TimeSpan.Zero, bus, _outputNode);
-            else if (options.PreservePitch && Math.Abs(options.Speed - 1) > 0.001 && TimeStretcher.CanTranspose)
+            else if (!_output.Direct && options.PreservePitch && Math.Abs(options.Speed - 1) > 0.001 && TimeStretcher.CanTranspose)
                 AttachPitchCorrector(source, node, options.Speed);
 
             // 设置为主播放源
@@ -1551,6 +1715,8 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             if (!_audioInputNodes.TryGetValue(source, out MediaSourceAudioInputNode node)) return;
 
             CancelRamp(source);
+            // Release the offline graph throttle before closing its final input.
+            if (_audioInputNodes.Count == 1 && _output.Renderer != null) _output.Stop();
 
             // Stop first: even if a later detach step fails, the source must become silent
             // before ownership can be retried by the caller.
@@ -1580,7 +1746,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
 
             if (_audioInputNodes.IsEmpty)
             {
-                _defaultPlayer.Stop();
+                _output.Stop();
                 UpdateGlobalPlaybackStatus(PlaybackStatus.Closed);
             }
         }
@@ -1589,6 +1755,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         {
             ThrowExceptionIfDisposed();
             CancelAllRamps();
+            if (_output.Renderer != null) _output.Stop();
             foreach (var source in _audioInputNodes)
             {
                 UnsubscribeCompletion(source.Value);
@@ -1600,7 +1767,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             _audioInputNodesReverseDictionary.Clear();
             _playbackSourceGainStates.Clear();
             _primaryPlaybackSource = null;
-            _defaultPlayer.Stop();
+            _output.Stop();
             UpdateGlobalPlaybackStatus(PlaybackStatus.Closed);
         }
 
@@ -1765,6 +1932,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
 
         private void ReleaseVoice(AudioGraphPlaybackSource source, MediaSourceAudioInputNode node, bool ownsNode = true)
         {
+            _output.DisconnectDirect(node);
             if (_voiceBuses.TryRemove(source, out var bus))
             {
                 try
@@ -1840,6 +2008,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public void AddEffectToPlaybackSource(IAudioEffectDefinition definition, AudioGraphPlaybackSource playbackSource)
         {
             ThrowExceptionIfDisposed();
+            if (_output?.Direct == true) throw new InvalidOperationException("Bit-perfect output does not support effects.");
             IAudioNode node = GetAudioInputNodeOrThrow(playbackSource);
             if (_decodedVoices.TryGetValue(playbackSource, out var voice)) node = voice.Render;
             if (!node.EffectDefinitions.Contains(definition)) node.EffectDefinitions.Add(definition);
@@ -1880,16 +2049,27 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             foreach (var (source, candidate) in _decodedVoices)
             {
                 if (!ReferenceEquals(candidate, voice)) continue;
-                OnTrackReachesEnd?.Invoke(source);
+                CompleteAfterOutput(source, voice.Node);
                 return;
             }
+        }
+
+        private async void CompleteAfterOutput(AudioGraphPlaybackSource source, MediaSourceAudioInputNode node)
+        {
+            if (_output?.Renderer is { } renderer)
+            {
+                if (!await renderer.DrainAsync().ConfigureAwait(false) ||
+                    _disposedValue || _output?.Renderer != renderer ||
+                    !_audioInputNodes.TryGetValue(source, out var active) || active != node) return;
+            }
+            OnTrackReachesEnd?.Invoke(source);
         }
 
         private void OnMediaSourceCompleted(MediaSourceAudioInputNode sender, object args)
         {
             if (_audioInputNodesReverseDictionary.TryGetValue(sender, out var playbackSource))
             {
-                OnTrackReachesEnd?.Invoke(playbackSource);
+                CompleteAfterOutput(playbackSource, sender);
             }
         }
         #endregion
@@ -1904,6 +2084,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             }
 
             GlobalPlaybackStatus = status;
+            NotifyOutputChanged();
             UpdateSmtcTimeline();
             SMTCManager?.UpdatePlaybackStatus(status);
             OnGlobalPlaybackStatusChanged?.Invoke(status);

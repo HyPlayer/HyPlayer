@@ -292,6 +292,56 @@ public partial class PlaybackSettings : SettingsBase
         }
     }
 
+    public bool WasapiExclusive
+    {
+        get => GetSettings(nameof(WasapiExclusive), false);
+        set
+        {
+            if (SetSettings(nameof(WasapiExclusive), value))
+            {
+                OnPropertyChanged(nameof(CanChangeSourceRate));
+                OnPropertyChanged(nameof(SourceRateSelection));
+                _ = Ioc.Default.GetRequiredService<IPlaybackControlService>().ApplyAudioDeviceAsync();
+            }
+        }
+    }
+
+    public bool FollowSourceRate
+    {
+        get => GetSettings(nameof(FollowSourceRate), false);
+        set
+        {
+            if (SetSettings(nameof(FollowSourceRate), value))
+            {
+                OnPropertyChanged(nameof(SourceRateSelection));
+                _ = Ioc.Default.GetRequiredService<IPlaybackControlService>().ApplyAudioDeviceAsync();
+            }
+        }
+    }
+
+    public bool BitPerfect
+    {
+        get => GetSettings(nameof(BitPerfect), false);
+        set
+        {
+            if (SetSettings(nameof(BitPerfect), value))
+            {
+                OnPropertyChanged(nameof(CanChangeSourceRate));
+                OnPropertyChanged(nameof(SourceRateSelection));
+                _ = Ioc.Default.GetRequiredService<IPlaybackControlService>().ApplyAudioDeviceAsync();
+            }
+        }
+    }
+
+    public bool CanChangeSourceRate => WasapiExclusive && !BitPerfect;
+    public bool SourceRateSelection
+    {
+        get => UseBitPerfect || FollowSourceRate;
+        set { if (CanChangeSourceRate) FollowSourceRate = value; }
+    }
+    public bool UseBitPerfect => WasapiExclusive && BitPerfect;
+    public bool MatchSourceRate => WasapiExclusive && (FollowSourceRate || BitPerfect);
+
     /// <summary>
     ///     Whether FFT audio information is produced for consumers.
     /// </summary>

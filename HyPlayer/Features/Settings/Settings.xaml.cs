@@ -47,6 +47,7 @@ using HyPlayer.Shell.Navigation;
 using HyPlayer.Shell.Navigation.Services;
 using HyPlayer.UI.Controls.Primitives;
 using HyPlayer.UI.Dialogs;
+using HyPlayer.UWP.Chopin.Abstractions.Models;
 using Kawazu;
 using LiteFM;
 using Microsoft.Graphics.Canvas.Text;
@@ -86,6 +87,7 @@ public sealed partial class Settings : Page
 
     private bool _isUpdatingControls;
 
+    private readonly AudioGraphPlayer _audioPlayer = Ioc.Default.GetRequiredService<AudioGraphPlayer>();
     public PlaybackSettings Playback { get; } = Ioc.Default.GetRequiredService<PlaybackSettings>();
     public IDynamicCoverService DynamicCover { get; } = Ioc.Default.GetRequiredService<IDynamicCoverService>();
     public UISettings UI { get; } = Ioc.Default.GetRequiredService<UISettings>();
@@ -196,6 +198,8 @@ public sealed partial class Settings : Page
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
+        _audioPlayer.OutputChanged += OnOutputChanged;
+        RefreshOutputStatus();
         var kawazu = Ioc.Default.GetRequiredService<IKawazuStateService>();
         RomajiStatus.Header = kawazu.Converter == null ? "请下载Kawazu资源文件" : "可以转换";
         ButtonDownloadRomaji.Visibility = kawazu.Converter == null ? Visibility.Visible : Visibility.Collapsed;
@@ -239,6 +243,7 @@ public sealed partial class Settings : Page
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        _audioPlayer.OutputChanged -= OnOutputChanged;
         base.OnNavigatedFrom(e);
 
         // This page binds to singleton settings objects. The generated x:Bind
@@ -576,6 +581,52 @@ public sealed partial class Settings : Page
         }
         catch
         {
+        }
+    }
+
+    private void OnOutputChanged()
+    {
+        _ = Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, RefreshOutputStatus);
+    }
+
+    private void RefreshOutputStatus()
+    {
+        if (!_audioPlayer.PlayerCreated)
+            AudioOutputStatus.Text = "尚未初始化";
+        else if (_audioPlayer.IsExclusiveActive)
+        {
+            var format = _audioPlayer.ExclusiveFloat ? "浮点" : "PCM";
+            var detail = OutputDetail();
+            AudioOutputStatus.Text = $"WASAPI 独占 · {_audioPlayer.SampleRate} Hz · {_audioPlayer.ExclusiveBitDepth} 位 {format} · 双声道{detail}";
+        }
+        else if (_audioPlayer.ExclusiveFailure is { } error)
+        {
+            var reason = error switch
+            {
+                unchecked((int)0x8889000E) => "设备未允许独占",
+                unchecked((int)0x8889000A) => "设备被占用",
+                unchecked((int)0x88890008) => "设备不支持当前格式",
+                _ => $"独占失败 0x{error:X8}"
+            };
+            var source = _audioPlayer.SourceSampleRate;
+            AudioOutputStatus.Text = source == 0 ? $"共享模式（{reason}）" : $"共享模式（{reason}） · 音源 {source} Hz";
+        }
+        else if (_audioPlayer.ExclusiveRequested)
+            AudioOutputStatus.Text = _audioPlayer.GlobalPlaybackStatus == PlaybackStatus.Playing
+                ? "正在申请独占…" : "等待播放，未占用设备";
+        else
+            AudioOutputStatus.Text = "共享模式";
+
+        string OutputDetail()
+        {
+            var muted = _audioPlayer.IsMuted || _audioPlayer.Volume == 0 ? " · 已静音" : "";
+            if (_audioPlayer.IsBitPerfectActive) return " · Bit-perfect";
+            if (!Playback.MatchSourceRate) return muted;
+            var rate = _audioPlayer.SourceSampleRate;
+            if (rate == 0) return $" · 未识别源采样率{muted}";
+            if (rate != _audioPlayer.SampleRate) return $" · 音源 {rate} Hz，已重采样{muted}";
+            if (muted.Length != 0) return $" · 已跟随音源{muted}";
+            return _audioPlayer.BitPerfectRequested ? " · 当前格式不支持原样输出" : " · 已跟随音源";
         }
     }
 

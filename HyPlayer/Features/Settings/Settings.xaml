@@ -793,6 +793,35 @@
 
                                             </controls3:SettingsCard.Header>
                                         </controls3:SettingsCard>
+                                        <controls3:SettingsCard
+                                            Header="WASAPI 独占模式"
+                                            Description="播放时独占所选设备，其他应用可能无法发声。暂停时释放设备，独占失败时自动切回共享模式。">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsOn="{x:Bind Playback.WasapiExclusive, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard
+                                            Header="跟随音源采样率"
+                                            Description="独占播放时按歌曲切换采样率。使用直接切歌，暂停跨曲混音。">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsEnabled="{x:Bind Playback.CanChangeSourceRate, Mode=OneWay}"
+                                                IsOn="{x:Bind Playback.SourceRateSelection, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard
+                                            Header="Bit-perfect 原样输出"
+                                            Description="请先调低耳放或音箱音量。开启后自动暂停，兼容音源按原采样率、原音量播放，绕过软件音量、音量平衡、变速和淡入淡出。">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsEnabled="{x:Bind Playback.WasapiExclusive, Mode=OneWay}"
+                                                IsOn="{x:Bind Playback.BitPerfect, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard Header="当前音频输出">
+                                            <TextBlock x:Name="AudioOutputStatus" TextWrapping="Wrap" />
+                                        </controls3:SettingsCard>
                                         <controls3:SettingsCard Header="启用音量平衡">
                                             <ToggleSwitch
                                                 MinWidth="10"

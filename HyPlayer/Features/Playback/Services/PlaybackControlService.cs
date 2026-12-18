@@ -152,7 +152,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _transitions = transitions?.ToDictionary(transition => transition.Id)
                        ?? throw new ArgumentNullException(nameof(transitions));
-        _activeTransition = _transitions.TryGetValue(_playbackSettings.TransitionId, out var transition)
+        _activeTransition = _transitions.TryGetValue(EffectiveTransitionId, out var transition)
             ? transition
             : _transitions["dir"];
         _smtcCommandDispatcher = new SmtcPlaybackCommandDispatcher(
@@ -629,6 +629,8 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     /// <inheritdoc />
     public TimeSpan Position => _state.Position;
 
+    private string EffectiveTransitionId => _playbackSettings.MatchSourceRate ? "dir" : _playbackSettings.TransitionId;
+
     public async Task SetTransitionAsync(string transitionId, CancellationToken ct = default)
     {
         if (!_transitions.TryGetValue(transitionId, out var transition))
@@ -638,8 +640,8 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         try
         {
             await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
-            _activeTransition = transition;
-            _state.ActiveTransitionId = transition.Id;
+            _activeTransition = _playbackSettings.MatchSourceRate ? _transitions["dir"] : transition;
+            _state.ActiveTransitionId = _activeTransition.Id;
         }
         finally
         {
@@ -749,7 +751,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
 
     public void SetPlaybackSpeed(double speed)
     {
-        speed = NormalizePlaybackSpeed(speed);
+        speed = _playbackSettings.UseBitPerfect ? 1 : NormalizePlaybackSpeed(speed);
         if (Math.Abs(speed - 1d) > 0.001 && !_restriction.Allows(PlaybackRequest.ChangeSpeed)) return;
         var changed = Math.Abs(_state.PlaybackSpeed - speed) > 0.001;
         _state.PlaybackSpeed = speed;
@@ -836,6 +838,9 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         return new AudioGraphAudioSetting
         {
             DefaultDeviceId = _playbackSettings.AudioRenderDevice,
+            ExclusiveMode = _playbackSettings.WasapiExclusive,
+            FollowSourceRate = _playbackSettings.FollowSourceRate,
+            BitPerfect = _playbackSettings.BitPerfect,
             OutputVolume = _playbackSettings.Volume / 100d,
             AutoFallback = true,
             EnableFFTProcessing = _playbackSettings.EnableFFT || _playbackSettings.ShowSpectrum
@@ -844,16 +849,36 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
 
     public async Task ApplyAudioDeviceAsync()
     {
-        if (!_initialized || _player is not AudioGraphPlayer { PlayerCreated: true })
-            return;
-
+        await _transitionGate.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (_activeTransition.Id != EffectiveTransitionId && _transitions.TryGetValue(EffectiveTransitionId, out var next))
+            {
+                await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+                _activeTransition = next;
+                _state.ActiveTransitionId = next.Id;
+            }
+            if (_player is not AudioGraphPlayer { PlayerCreated: true } graph) return;
+            if (_playbackSettings.UseBitPerfect && !graph.BitPerfectRequested)
+            {
+                // Opting into unity gain must never turn a quiet live session into
+                // full-scale playback without an explicit Play action.
+                if (graph.GlobalPlaybackStatus == PlaybackStatus.Playing)
+                {
+                    await _playCore.PauseAsync().ConfigureAwait(false);
+                    _state.IsPlaying = false;
+                }
+                _state.PlaybackSpeed = _audioService.PlaybackSpeed = 1;
+            }
             await _player.ChangePlayerServiceImplementation(CreateAudioSetting()).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             _notification.ShowMessage("切换音频设备失败", ex.Message);
+        }
+        finally
+        {
+            _transitionGate.Release();
         }
     }
 
@@ -927,7 +952,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             var resuming = IsCurrentTicketSource(_currentSource);
             if (!resuming)
                 await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
-            if (_playbackSettings.PlaybackFade)
+            if (_playbackSettings.PlaybackFade && !_playbackSettings.UseBitPerfect)
                 _audioService.FadeInNextPlay(_resumeFadeIn);
             var song = _playCore.CurrentSong;
             var timeout = song is null ? Timeout.InfiniteTimeSpan : GetLoadTimeout(song, false);
@@ -999,7 +1024,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         await _transitionGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (_playbackSettings.PlaybackFade)
+            if (_playbackSettings.PlaybackFade && !_playbackSettings.UseBitPerfect)
             {
                 _state.IsPlaying = false;
                 await _player.PauseAllAsync(_pauseFadeOut).ConfigureAwait(false);
@@ -1460,7 +1485,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         CancellationToken ct,
         bool fade)
     {
-        fade = fade && _playbackSettings.PlaybackFade;
+        fade = fade && _playbackSettings.PlaybackFade && !_playbackSettings.UseBitPerfect;
         if (fade)
             await FadeOutCurrentAsync(ct).ConfigureAwait(false);
 
