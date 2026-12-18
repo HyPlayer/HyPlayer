@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Windows.Foundation;
 
@@ -8,18 +9,18 @@ namespace HyPlayer.Platform.Runtime.Background;
 /// <inheritdoc />
 public sealed class BackgroundTaskRunner : IBackgroundTaskRunner
 {
-    public void Forget(Task task, string operationName)
+    public void Forget(Task task, [CallerMemberName] string operationName = "")
     {
         _ = ObserveAsync(task, operationName);
     }
 
-    public void Forget(IAsyncAction action, string operationName)
+    public void Forget(IAsyncAction action, [CallerMemberName] string operationName = "")
     {
         if (action == null) return;
         Forget(action.AsTask(), operationName);
     }
 
-    public void Forget(Func<Task> taskFactory, string operationName)
+    public void Forget(Func<Task> taskFactory, [CallerMemberName] string operationName = "")
     {
         try
         {
