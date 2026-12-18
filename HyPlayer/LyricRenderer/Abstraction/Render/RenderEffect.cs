@@ -16,11 +16,6 @@ public class RenderEffects
     public bool SimpleLineScanning { get; set; } = true;
 
     /// <summary>
-    ///     预渲染合成
-    /// </summary>
-    public bool CacheRenderTarget { get; set; } = false;
-
-    /// <summary>
     ///     扫词样式
     /// </summary>
     public LyricScanStyle ScanStyle { get; set; } = LyricScanStyle.RectReveal;

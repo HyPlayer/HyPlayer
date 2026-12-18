@@ -78,28 +78,70 @@ public abstract class RenderingLyricLine : IDisposable
     private LyricScalarTransition _blurTransition;
     private LyricScalarTransition _glowTransition;
     private LyricScalarTransition _angleTransition;
-
+    private RenderScalarTransition _opacityMotion;
+    private RenderScalarTransition _scaleMotion;
+    private RenderScalarTransition _blurMotion;
     public virtual bool IsTextLine => false;
 
+    protected virtual float ContentTop => 0;
+
+    internal float RestDistance { get; set; }
+
     internal int LastFrameCommandListCount { get; private set; }
+
+    internal float LastFrameOpacity { get; private set; }
+
+    internal float LastFrameScale { get; private set; }
+
+    internal float LastFrameBlur { get; private set; }
+
+    internal float LastFrameGlow { get; private set; }
+
+    private float OpacityTarget(LyricLineEffectSettings settings, float distance, bool scrolling)
+    {
+        if (settings.Preset == LyricLinePreset.None) return 1;
+        var target = IsActive ? 1 : Math.Clamp(settings.NearOpacity + (settings.FarOpacity - settings.NearOpacity) * distance, settings.FarOpacity, 1);
+        return settings.Preset == LyricLinePreset.Layered && scrolling ? Math.Max(target, 0.4f) : target;
+    }
+
+    private static float ScaleTarget(LyricLineEffectSettings settings, float distance, bool scrolling)
+    {
+        var target = settings.Preset != LyricLinePreset.None ? Math.Max(0.1f, 1 + (settings.DistantScale - 1) * distance) : 1;
+        return scrolling ? Math.Max(target, 0.8f) : target;
+    }
 
     /// <summary>Draws a line directly; only spatial image effects record its content.</summary>
     public bool Render(CanvasDrawingSession session, LineRenderOffset offset, RenderContext context)
     {
         LastFrameCommandListCount = 0;
         var settings = context.Settings.Line;
+        var perLine = context.PerLineMotion;
+        var tick = context.RenderTick;
         var currentY = (uint)context.CurrentLyricLineIndex < (uint)context.RenderOffsets.Count
             ? context.RenderOffsets[context.CurrentLyricLineIndex].Y : offset.Y;
-        var distance = IsActive || context.ViewHeight <= 0 ? 0 : Math.Abs((currentY - offset.Y) / context.ViewHeight);
+        var distance = IsActive || context.ViewHeight <= 0 ? 0
+            : perLine ? RestDistance : Math.Abs((currentY - offset.Y) / context.ViewHeight);
         var time = context.CurrentLyricTime;
         var enabled = settings.Preset != LyricLinePreset.None;
-        var opacityTarget = IsActive ? 1 : Math.Clamp(settings.NearOpacity + (settings.FarOpacity - settings.NearOpacity) * distance, settings.FarOpacity, 1);
-        if (settings.Preset == LyricLinePreset.Layered && context.IsScrolling) opacityTarget = Math.Max(opacityTarget, 0.4f);
-        var opacity = _opacityTransition.Update(enabled ? opacityTarget : 1, time, IsActive ? 0 : 500, context.IsSeek);
-        var scaleTarget = enabled ? Math.Max(0.1f, 1 + (settings.DistantScale - 1) * distance) : 1;
-        if (context.IsScrolling) scaleTarget = Math.Max(scaleTarget, 0.8f);
-        var scale = _scaleTransition.Update(scaleTarget, time, 500, context.IsSeek);
-        var blur = _blurTransition.Update(enabled && !context.IsScrolling ? Math.Min(250, settings.MaximumBlur * distance) : 0, time, 500, context.IsSeek);
+        var opacityTarget = OpacityTarget(settings, distance, context.IsScrolling);
+        var opacity = perLine
+            ? _opacityMotion.Update(opacityTarget, tick, IsActive ? 300 : 400, context.IsSeek)
+            : _opacityTransition.Update(opacityTarget, time, IsActive ? 300 : 500, context.IsSeek);
+        var scaleTarget = ScaleTarget(settings, distance, context.IsScrolling);
+        var scale = perLine
+            ? _scaleMotion.Update(scaleTarget, tick, 450, context.IsSeek)
+            : _scaleTransition.Update(scaleTarget, time, 500, context.IsSeek);
+        var preview = context.PreviewFocus;
+        if (preview > 0 && context.ViewHeight > 0)
+        {
+            var previewDistance = Math.Max(0, Math.Abs(offset.Y + RenderingHeight / 2 - context.ViewHeight / 2) - RenderingHeight / 2) / context.ViewHeight;
+            opacity += (OpacityTarget(settings, previewDistance, context.IsScrolling) - opacity) * preview;
+            scale += (ScaleTarget(settings, previewDistance, context.IsScrolling) - scale) * preview;
+        }
+        var blurTarget = enabled && !context.IsScrolling ? Math.Min(250, settings.MaximumBlur * distance) * (1 - preview) : 0;
+        var blur = perLine
+            ? _blurMotion.Update(blurTarget, tick, 400, context.IsSeek)
+            : _blurTransition.Update(blurTarget, time, 500, context.IsSeek);
         var glow = _glowTransition.Update(enabled && IsTextLine && IsActive ? settings.GlowOpacity : 0, time, 500, context.IsSeek);
         var relativeIndex = GroupIndex - (context.CurrentLyricLine?.GroupIndex ?? GroupIndex);
         var angle = _angleTransition.Update(settings.Preset == LyricLinePreset.Layered && !context.IsScrolling && !IsActive
@@ -116,18 +158,39 @@ public abstract class RenderingLyricLine : IDisposable
                 session.FillRoundedRectangle(0, 0, RenderingWidth, RenderingHeight, 6, 6, Color.FromArgb(10, 255, 255, 255));
 
             var hasStatic = TryGetStaticSourceImage(session, context, out var cached);
+            LastFrameOpacity = opacity;
+            LastFrameScale = scale;
+            LastFrameBlur = blur;
+            LastFrameGlow = glow;
             var needsImage = blur > 0.001f || glow > 0.001f && settings.GlowRadius > 0 || Math.Abs(angle) > 0.001f;
             bool result;
-            if (needsImage)
+            if (!hasStatic && !HasContent(context))
+            {
+                result = true;
+            }
+            else if (needsImage)
             {
                 ICanvasImage content;
                 if (hasStatic) { content = cached; result = true; }
+                else if (TryGetRecordedImage(session, context, out var prerecorded))
+                {
+                    content = prerecorded;
+                    result = true;
+                }
                 else
                 {
                     recorded = new CanvasCommandList(session);
                     LastFrameCommandListCount = 1;
-                    using var lineSession = recorded.CreateDrawingSession();
-                    result = RenderCore(lineSession, context);
+                    var lineSession = recorded.CreateDrawingSession();
+                    try
+                    {
+                        result = RenderCore(lineSession, context);
+                    }
+                    finally
+                    {
+                        lineSession?.Dispose();
+                    }
+
                     content = recorded;
                 }
                 if (glow > 0.001f && settings.GlowRadius > 0)
@@ -172,11 +235,18 @@ public abstract class RenderingLyricLine : IDisposable
             else
             {
                 // A layer supplies uniform line opacity without recording a command list.
-                using var layer = opacity < 0.9999f ? session.CreateLayer(opacity) : null;
-                result = RenderCore(session, context);
+                var layer = opacity < 0.9999f ? session.CreateLayer(opacity) : null;
+                try
+                {
+                    result = RenderCore(session, context);
+                }
+                finally
+                {
+                    layer?.Dispose();
+                }
             }
             if (settings.HoverBackground && ReactionState == ReactionState.Enter && !Hidden)
-                session.FillRoundedRectangle(0, 0, RenderingWidth + 2, RenderingHeight + 8, 6, 6, Color.FromArgb(10, 255, 255, 255));
+                session.FillRoundedRectangle(0, ContentTop, RenderingWidth + 2, RenderingHeight + 8 - ContentTop, 6, 6, Color.FromArgb(10, 255, 255, 255));
             if (settings.ProgressUnderline && IsActive)
             {
                 var progress = EndTime <= StartTime ? 1 : Math.Clamp((time - StartTime) / (float)(EndTime - StartTime), 0, 1);
@@ -201,6 +271,9 @@ public abstract class RenderingLyricLine : IDisposable
 
     protected void ReleaseDrawingResources()
     {
+        _opacityMotion = default;
+        _scaleMotion = default;
+        _blurMotion = default;
         _blur?.Dispose(); _blur = null;
         _glow?.Dispose(); _glow = null;
         _perspective?.Dispose(); _perspective = null;
@@ -217,7 +290,18 @@ public abstract class RenderingLyricLine : IDisposable
     }
     protected abstract bool RenderCore(CanvasDrawingSession session, RenderContext context);
 
+    protected virtual bool HasContent(RenderContext context) => true;
+
     protected virtual bool TryGetStaticSourceImage(
+        CanvasDrawingSession session,
+        RenderContext context,
+        out ICanvasImage image)
+    {
+        image = null!;
+        return false;
+    }
+
+    protected virtual bool TryGetRecordedImage(
         CanvasDrawingSession session,
         RenderContext context,
         out ICanvasImage image)
@@ -241,15 +325,12 @@ public abstract class RenderingLyricLine : IDisposable
     }
     protected virtual void OnKeyFrameCore(CanvasDrawingSession session, RenderContext context)
     {
-
     }
     public virtual void OnRenderSizeChanged(CanvasDrawingSession session, RenderContext context)
     {
-
     }
     public virtual void OnTypographyChanged(CanvasDrawingSession session, RenderContext context)
     {
-
     }
     public virtual void Dispose() => ReleaseDrawingResources();
 
@@ -261,10 +342,4 @@ public abstract class RenderingLyricLine : IDisposable
                     : default) ??
                 selector(context.PreferTypography) ?? selector(RenderTypography.Default))!;
     }
-}
-public enum ReactionState
-{
-    Leave,
-    Enter,
-    Press
 }
