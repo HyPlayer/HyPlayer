@@ -19,7 +19,7 @@ namespace HyPlayer.Shell.Input;
 /// </summary>
 public sealed class GamepadShortcutService : IGamepadShortcutService
 {
-    private static readonly TimeSpan SeekStep = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan _seekStep = TimeSpan.FromSeconds(10);
 
     private readonly IAuthService _auth;
     private readonly IBackgroundTaskRunner _backgroundTasks;
@@ -181,7 +181,7 @@ public sealed class GamepadShortcutService : IGamepadShortcutService
     private void QueueSeekStep()
     {
         if (_seekInProgress || _seekDirection == 0) return;
-        _backgroundTasks.Forget(SeekByStepAsync(), "gamepad seek");
+        _backgroundTasks.Forget(SeekByStepAsync());
     }
 
     private async System.Threading.Tasks.Task SeekByStepAsync()
@@ -189,7 +189,7 @@ public sealed class GamepadShortcutService : IGamepadShortcutService
         _seekInProgress = true;
         try
         {
-            var target = _playbackState.Position + SeekStep * _seekDirection;
+            var target = _playbackState.Position + _seekStep * _seekDirection;
             if (target < TimeSpan.Zero) target = TimeSpan.Zero;
             if (_playbackState.Duration > TimeSpan.Zero && target > _playbackState.Duration)
                 target = _playbackState.Duration;
