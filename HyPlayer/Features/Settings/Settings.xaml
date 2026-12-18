@@ -157,7 +157,7 @@
                                                 SpinButtonPlacementMode="Compact"
                                                 Value="{x:Bind Lyric.SublineLyricSize, Mode=TwoWay}" />
                                         </controls3:SettingsCard>
-                                        <controls3:SettingsCard Description="0为主歌词大小的一半" Header="附属行翻译大小">
+                                        <controls3:SettingsCard Description="0为主翻译大小的一半" Header="附属行翻译大小">
                                             <controls:NumberBox
                                                 MinWidth="100"
                                                 HorizontalAlignment="Right"
@@ -167,7 +167,7 @@
                                                 SpinButtonPlacementMode="Compact"
                                                 Value="{x:Bind Lyric.SublineTranslationSize, Mode=TwoWay}" />
                                         </controls3:SettingsCard>
-                                        <controls3:SettingsCard Description="0为主歌词大小的一半" Header="附属行音译大小">
+                                        <controls3:SettingsCard Description="0为主音译大小的一半" Header="附属行音译大小">
                                             <controls:NumberBox
                                                 MinWidth="100"
                                                 HorizontalAlignment="Right"
@@ -200,99 +200,19 @@
                                     </controls3:SettingsExpander.Transitions>
 
                                     <controls3:SettingsExpander.Items>
-                                        <controls3:SettingsCard Header="使用 AMLL TTML Database">
+                                        <controls3:SettingsCard Description="" Header="非逐字歌词时关闭扫光">
                                             <ToggleSwitch
+                                                x:Name="UntimedSweepToggle"
                                                 MinWidth="10"
                                                 HorizontalAlignment="Right"
-                                                IsOn="{x:Bind Lyric.EnableAmllTtmlDb, Mode=TwoWay}" />
+                                                Toggled="UntimedSweepToggle_Toggled" />
                                         </controls3:SettingsCard>
-                                        <controls3:SettingsCard
-                                            Description=" [NCM_ID] 为网易云音乐 ID 占位符"
-                                            Header="AMLL TTML 镜像地址"
-                                            Visibility="{x:Bind Lyric.EnableAmllTtmlDb, Mode=OneWay}">
-                                            <TextBox HorizontalAlignment="Left" Text="{x:Bind Lyric.AmllTtmlMirrorUrl, Mode=TwoWay}" />
+                                        <controls3:SettingsCard Header="使用 AMLL TTML 歌词">
+                                            <ToggleSwitch IsOn="{x:Bind Lyric.EnableAmllTtmlDb, Mode=TwoWay}" />
                                         </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="歌词主色调">
-                                            <ComboBox HorizontalAlignment="Right" SelectedIndex="{x:Bind UI.LyricColor, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}">
-                                                <ComboBoxItem Content="自动" />
-                                                <ComboBoxItem Content="白色" />
-                                                <ComboBoxItem Content="黑色" />
-                                                <ComboBoxItem Content="唱片主色调" />
-                                            </ComboBox>
+                                        <controls3:SettingsCard Header="AMLL TTML 镜像地址">
+                                            <TextBox Width="300" Text="{x:Bind Lyric.AmllTtmlMirrorUrl, Mode=TwoWay}" />
                                         </controls3:SettingsCard>
-
-                                        <controls3:SettingsCard Header="非焦点歌词颜色 (普通歌词)">
-                                            <Grid MinWidth="10" HorizontalAlignment="Right">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <controls3:ColorPickerButton
-                                                    x:Name="PureLyricIdle"
-                                                    Grid.Column="0"
-                                                    SelectedColor="{x:Bind Lyric.PureLyricIdleColor, Mode=OneWay, Converter={StaticResource NullableColorToColorConverter}}">
-                                                    <controls3:ColorPickerButton.ColorPickerStyle>
-                                                        <Style TargetType="controls:ColorPicker">
-                                                            <Setter Property="ColorSpectrumShape" Value="Box" />
-                                                            <Setter Property="IsAlphaEnabled" Value="True" />
-                                                            <Setter Property="IsHexInputVisible" Value="False" />
-                                                        </Style>
-                                                    </controls3:ColorPickerButton.ColorPickerStyle>
-                                                </controls3:ColorPickerButton>
-                                                <Button Grid.Column="1" Click="ConfirmPureLyricIdleColor">确认</Button>
-                                                <Button Grid.Column="2" Click="ResetPureLyricIdleColor">重置</Button>
-                                            </Grid>
-
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="焦点歌词颜色 (普通歌词)">
-                                            <Grid MinWidth="10" HorizontalAlignment="Right">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <controls3:ColorPickerButton
-                                                    x:Name="PureLyricFocusing"
-                                                    Grid.Column="0"
-                                                    SelectedColor="{x:Bind Lyric.PureLyricFocusingColor, Mode=OneWay, Converter={StaticResource NullableColorToColorConverter}}">
-                                                    <controls3:ColorPickerButton.ColorPickerStyle>
-                                                        <Style TargetType="controls:ColorPicker">
-                                                            <Setter Property="ColorSpectrumShape" Value="Box" />
-                                                            <Setter Property="IsAlphaEnabled" Value="True" />
-                                                            <Setter Property="IsHexInputVisible" Value="False" />
-                                                        </Style>
-                                                    </controls3:ColorPickerButton.ColorPickerStyle>
-                                                </controls3:ColorPickerButton>
-                                                <Button Grid.Column="1" Click="ConfirmPureLyricFocusingColor">确认</Button>
-                                                <Button Grid.Column="2" Click="ResetPureLyricFocusingColor">重置</Button>
-                                            </Grid>
-
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="焦点歌词颜色 (逐字歌词)">
-                                            <Grid MinWidth="10" HorizontalAlignment="Right">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <controls3:ColorPickerButton
-                                                    x:Name="KaraokLyricFocusing"
-                                                    Grid.Column="0"
-                                                    SelectedColor="{x:Bind Lyric.KaraokeLyricFocusingColor, Mode=OneWay, Converter={StaticResource NullableColorToColorConverter}}">
-                                                    <controls3:ColorPickerButton.ColorPickerStyle>
-                                                        <Style TargetType="controls:ColorPicker">
-                                                            <Setter Property="ColorSpectrumShape" Value="Box" />
-                                                            <Setter Property="IsAlphaEnabled" Value="True" />
-                                                            <Setter Property="IsHexInputVisible" Value="False" />
-                                                        </Style>
-                                                    </controls3:ColorPickerButton.ColorPickerStyle>
-                                                </controls3:ColorPickerButton>
-                                                <Button Grid.Column="1" Click="ConfirmKaraokLyricFocusingColor">确认</Button>
-                                                <Button Grid.Column="2" Click="ResetKaraokLyricFocusingColor">重置</Button>
-                                            </Grid>
-                                        </controls3:SettingsCard>
-
                                         <controls3:SettingsCard Header="对齐方式">
                                             <ComboBox
                                                 MinWidth="10"
@@ -335,11 +255,13 @@
                                                 Value="{x:Bind Lyric.LyricRenderWidthRatio, Mode=TwoWay}" />
                                         </controls3:SettingsCard>
 
-                                        <controls3:SettingsCard Header="歌词行间距">
+                                        <controls3:SettingsCard Description="" Header="歌词行间距">
                                             <controls:NumberBox
                                                 MinWidth="100"
                                                 HorizontalAlignment="Right"
                                                 LargeChange="5"
+                                                Maximum="200"
+                                                Minimum="-30"
                                                 SmallChange="1"
                                                 SpinButtonPlacementMode="Compact"
                                                 Value="{x:Bind Lyric.LyricLineSpacing, Mode=TwoWay}" />
@@ -369,6 +291,20 @@
                                                 HorizontalAlignment="Right"
                                                 IsOn="{x:Bind Lyric.OptimizeLyric, Mode=TwoWay}" />
                                         </controls3:SettingsCard>
+                                        <controls3:SettingsCard
+                                            Description="当间奏为多少秒时，则插入等待条"
+                                            Header="间奏等待条"
+                                            Visibility="{x:Bind Lyric.OptimizeLyric, Mode=OneWay}">
+                                            <controls:NumberBox
+                                                MinWidth="100"
+                                                HorizontalAlignment="Right"
+                                                LargeChange="5"
+                                                Maximum="60"
+                                                Minimum="1"
+                                                SmallChange="1"
+                                                SpinButtonPlacementMode="Compact"
+                                                Value="{x:Bind Lyric.InterludeBarSeconds, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
                                     </controls3:SettingsExpander.Items>
                                 </controls3:SettingsExpander>
                                 <controls3:SettingsExpander
@@ -397,13 +333,6 @@
                                                 Click="OpenFocusedLyricEffectSettings_Click"
                                                 Content="编辑聚焦链" />
                                         </controls3:SettingsCard>
-                                        <controls3:SettingsCard Description="将会把每一行歌词预渲染, 将会造成大量内存占用" Header="预渲染合成">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind Lyric.LyricCacheRenderTarget, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-
                                         <controls3:SettingsCard Description="不同函数有不同的效果" Header="行滚动函数">
                                             <ComboBox HorizontalAlignment="Right" SelectedIndex="{x:Bind Lyric.LineRollingCalculator, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}">
                                                 <ComboBoxItem Content="弹簧函数" />
@@ -411,6 +340,7 @@
                                                 <ComboBoxItem Content="Lyricify 函数" />
                                                 <ComboBoxItem Content="同步线性函数" />
                                                 <ComboBoxItem Content="CircleEase" />
+                                                <ComboBoxItem Content="逐行弹簧" />
                                             </ComboBox>
                                         </controls3:SettingsCard>
                                     </controls3:SettingsExpander.Items>
@@ -477,7 +407,7 @@
                                 <controls3:SettingsExpander
                                     HorizontalAlignment="Stretch"
                                     HorizontalContentAlignment="Stretch"
-                                    Header="渐入渐出"
+                                    Header="切歌过渡"
                                     IsExpanded="True">
                                     <controls3:SettingsExpander.HeaderIcon>
                                         <FontIcon Glyph="&#xE799;" />
@@ -488,7 +418,7 @@
                                         </TransitionCollection>
                                     </controls3:SettingsExpander.Transitions>
                                     <controls3:SettingsExpander.Items>
-                                        <controls3:SettingsCard Header="曲目过渡">
+                                        <controls3:SettingsCard Header="过渡方式">
                                             <ComboBox
                                                 x:Name="TransitionMode"
                                                 MinWidth="180"
@@ -497,22 +427,72 @@
                                                 SelectedValuePath="Tag"
                                                 SelectionChanged="TransitionMode_SelectionChanged">
                                                 <ComboBoxItem Content="直接切换" Tag="dir" />
-                                                <ComboBoxItem Content="提前准备" Tag="gap" />
+                                                <ComboBoxItem Content="淡入淡出" Tag="fde" />
                                                 <ComboBoxItem Content="交叉淡化" Tag="xfd" />
+                                                <ComboBoxItem Content="提前准备" Tag="gap" />
                                             </ComboBox>
                                         </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="交叉淡化渐入渐出时间 单位: s" Visibility="{x:Bind Playback.IsCrossFadeTransition, Mode=OneWay}">
+                                        <controls3:SettingsCard Header="过渡时长 单位: s" Visibility="{x:Bind Playback.TransitionUsesDuration, Mode=OneWay}">
                                             <Slider
                                                 x:Name="CrossFadeTime"
                                                 Width="256"
                                                 HorizontalAlignment="Right"
-                                                IsEnabled="{x:Bind Playback.IsCrossFadeTransition, Mode=OneWay}"
+                                                IsEnabled="{x:Bind Playback.TransitionUsesDuration, Mode=OneWay}"
                                                 Maximum="10"
-                                                Minimum="3"
+                                                Minimum="2"
                                                 StepFrequency="1"
                                                 TickFrequency="1"
                                                 ToolTipService.ToolTip="{x:Bind CrossFadeTime.Value, Mode=OneWay}"
                                                 Value="{x:Bind Playback.CrossFadeTime, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard Description="播放、暂停与手动切歌时音量平滑变化" Header="播放控制淡入淡出">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsOn="{x:Bind Playback.PlaybackFade, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard Description="" Header="播放失败时">
+                                            <ComboBox
+                                                MinWidth="180"
+                                                HorizontalAlignment="Right"
+                                                SelectedIndex="{x:Bind Playback.PlaybackFailureAction, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}">
+                                                <ComboBoxItem Content="自动跳到下一首" />
+                                                <ComboBoxItem Content="停下并提示" />
+                                            </ComboBox>
+                                        </controls3:SettingsCard>
+                                    </controls3:SettingsExpander.Items>
+                                </controls3:SettingsExpander>
+
+                                <controls3:SettingsExpander
+                                    HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Stretch"
+                                    Header="一起听">
+                                    <controls3:SettingsExpander.HeaderIcon>
+                                        <FontIcon Glyph="&#xE716;" />
+                                    </controls3:SettingsExpander.HeaderIcon>
+                                    <controls3:SettingsExpander.Transitions>
+                                        <TransitionCollection>
+                                            <RepositionThemeTransition />
+                                        </TransitionCollection>
+                                    </controls3:SettingsExpander.Transitions>
+                                    <controls3:SettingsExpander.Items>
+                                        <controls3:SettingsCard Description="" Header="自动恢复一起听">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsOn="{x:Bind Playback.ListenTogetherAutoResume, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard Description="" Header="自动检测正在进行的一起听">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsOn="{x:Bind Playback.ListenTogetherDetectOngoing, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard Description="切歌、暂停、拖动进度或替换歌单等操作时在右上角提示" Header="一起听提示">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsOn="{x:Bind Playback.ListenTogetherRemoteTips, Mode=TwoWay}" />
                                         </controls3:SettingsCard>
                                     </controls3:SettingsExpander.Items>
                                 </controls3:SettingsExpander>
@@ -601,59 +581,6 @@
                                         </controls3:SettingsCard>
                                     </controls3:SettingsExpander.Items>
                                 </controls3:SettingsExpander>
-                                <controls3:SettingsExpander
-                                    HorizontalAlignment="Stretch"
-                                    HorizontalContentAlignment="Stretch"
-                                    Header="Last.FM设定"
-                                    IsExpanded="True">
-                                    <controls3:SettingsExpander.Transitions>
-                                        <TransitionCollection>
-                                            <RepositionThemeTransition />
-                                        </TransitionCollection>
-                                    </controls3:SettingsExpander.Transitions>
-                                    <controls3:SettingsExpander.Items>
-                                        <controls3:SettingsCard Header="上传正在播放至Last.FM">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind LastFM.UpdateLastFMNowPlaying, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="上传播放记录至Last.FM">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind LastFM.LastFMScrobble, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard>
-                                            <Grid>
-                                                <Grid.RowDefinitions>
-                                                    <RowDefinition Height="Auto" />
-                                                    <RowDefinition Height="Auto" />
-                                                </Grid.RowDefinitions>
-                                                <Grid Grid.Row="0" Visibility="{x:Bind LastFM.LastFMSession, Mode=OneWay, Converter={StaticResource SessionToVisibilityConverter}}">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Grid.Column="0" Text="已登录账号：" />
-                                                    <TextBlock Grid.Column="1" Text="{x:Bind LastFM.LastFMSession, Mode=OneWay, Converter={StaticResource SessionToStringConverter}}" />
-                                                </Grid>
-                                                <Grid Grid.Row="1">
-                                                    <Button
-                                                        x:Name="LogoffLastFMAccount"
-                                                        Click="LogoffLastFMAccount_Click"
-                                                        Content="登出LastFM账号"
-                                                        Visibility="{x:Bind LastFM.LastFMSession, Mode=OneWay, Converter={StaticResource SessionToVisibilityConverter}}" />
-                                                    <Button
-                                                        x:Name="LoginLastFMAccount"
-                                                        Click="LoginLastFMAccount_Click"
-                                                        Content="登录LastFM账号"
-                                                        Visibility="{x:Bind LastFM.LastFMSession, Mode=OneWay, Converter={StaticResource SessionToVisibilityReverseConverter}}" />
-                                                </Grid>
-                                            </Grid>
-                                        </controls3:SettingsCard>
-                                    </controls3:SettingsExpander.Items>
-                                </controls3:SettingsExpander>
                             </StackPanel>
                         </ScrollViewer>
                     </Grid>
@@ -703,13 +630,44 @@
                                         </TransitionCollection>
                                     </controls3:SettingsExpander.Transitions>
                                     <controls3:SettingsExpander.Items>
+                                        <controls3:SettingsCard Header="自动收缩下方控制栏">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsOn="{x:Bind UI.ExpandedAutoCollapsePlaybar, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard Header="自动收缩控制栏时间 (秒)" Visibility="{x:Bind UI.ExpandedAutoCollapsePlaybar, Mode=OneWay}">
+                                            <Slider
+                                                x:Name="ExpandedAutoCollapseTime"
+                                                Width="256"
+                                                HorizontalAlignment="Right"
+                                                Maximum="10"
+                                                Minimum="1"
+                                                ToolTipService.ToolTip="{x:Bind ExpandedAutoCollapseTime.Value}"
+                                                Value="{x:Bind UI.AutoHidePlaybarTime, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard Description="无歌词或歌词行数过少时仅显示封面" Header="自动收起歌词界面">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsOn="{x:Bind Lyric.AutoHideLyricPanel, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard
+                                            Description="歌词行数不超过该值时视为无歌词"
+                                            Header="歌词行数检测"
+                                            Visibility="{x:Bind Lyric.AutoHideLyricPanel, Mode=OneWay}">
+                                            <controls:NumberBox
+                                                Width="64"
+                                                HorizontalAlignment="Right"
+                                                Maximum="20"
+                                                Minimum="0"
+                                                SmallChange="1"
+                                                Value="{x:Bind Lyric.AutoHideLyricPanelLines, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                                        </controls3:SettingsCard>
                                         <controls3:SettingsCard Header="背景显示设置">
-                                            <ComboBox HorizontalAlignment="Right" SelectedIndex="{x:Bind UI.ExpandedPlayerBackgroundType, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}">
+                                            <ComboBox HorizontalAlignment="Right" SelectedIndex="{x:Bind UI.BackgroundIndex, Mode=TwoWay}">
                                                 <ComboBoxItem Content="专辑封面模糊" />
-                                                <ComboBoxItem Content="跟随唱片主色调" />
-                                                <ComboBoxItem Content="流光溢彩" />
                                                 <ComboBoxItem Content="流光溢彩 (Isolation)" />
-                                                <ComboBoxItem Content="流光溢彩 (Like Apple)" />
                                             </ComboBox>
                                         </controls3:SettingsCard>
                                         <controls3:SettingsCard Header="背景取色设置">
@@ -719,6 +677,12 @@
                                                 <ComboBoxItem Content="Auto" />
                                                 <ComboBoxItem Content="PattleCNN" />
                                             </ComboBox>
+                                        </controls3:SettingsCard>
+                                        <controls3:SettingsCard Description="关闭则为RGB空间，背景取色为 PattleCNN 时不生效" Header="Impressionist (背景取色) 使用LAB空间">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                IsOn="{x:Bind Lyric.ImpressionistLABSpace, Mode=TwoWay}" />
                                         </controls3:SettingsCard>
                                         <controls3:SettingsCard Header="歌词页面渲染帧率">
                                             <controls:NumberBox
@@ -746,52 +710,6 @@
                                                 MinWidth="10"
                                                 HorizontalAlignment="Right"
                                                 IsOn="{x:Bind Lyric.IsolationLightWave, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Description="0 为无边框" Header="唱片边框厚度">
-                                            <controls:NumberBox
-                                                Width="80"
-                                                HorizontalAlignment="Right"
-                                                LargeChange="10"
-                                                Maximum="280"
-                                                Minimum="0"
-                                                SmallChange="1"
-                                                SpinButtonPlacementMode="Compact"
-                                                Value="{x:Bind UI.AlbumBorderLength, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Description="0为无阴影" Header="歌词页面封面阴影强度">
-                                            <Slider
-                                                x:Name="SliderAlbumShadowDepth"
-                                                Width="256"
-                                                HorizontalAlignment="Right"
-                                                Maximum="20"
-                                                Minimum="0"
-                                                ToolTipService.ToolTip="{x:Bind SliderAlbumShadowDepth.Value}"
-                                                ValueChanged="NBShadowDepth_OnValueChanged"
-                                                Value="{x:Bind UI.ExpandedCoverShadowDepth, Mode=OneWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="圆形唱片">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.AlbumRound, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="唱片旋转">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.AlbumRotate, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="动效适配 BPM">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.AnimationAdaptBPM, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="轻柔动效" Visibility="{x:Bind UI.AnimationAdaptBPM, Mode=OneWay}">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.GentleBPMAnimation, Mode=TwoWay}" />
                                         </controls3:SettingsCard>
                                         <controls3:SettingsCard Header="显示频谱图">
                                             <ToggleSwitch
@@ -821,30 +739,11 @@
                                         </TransitionCollection>
                                     </controls3:SettingsExpander.Transitions>
                                     <controls3:SettingsExpander.Items>
-                                        <controls3:SettingsCard Description="需重启应用" Header="无图模式">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.NoImage, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
                                         <controls3:SettingsCard Header="PlayBar 脱离窗口边缘">
                                             <ToggleSwitch
                                                 MinWidth="10"
                                                 HorizontalAlignment="Right"
                                                 IsOn="{x:Bind UI.PlayBarMargin, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="歌词界面专辑封面不裁剪为正方形">
-                                            <ToggleSwitch
-                                                Grid.Row="2"
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.ExpandedPlayerFullCover, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="显示发现及评论入口">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.NotClearMode, Mode=TwoWay}" />
                                         </controls3:SettingsCard>
                                         <controls3:SettingsCard Header="自动隐藏PlayBar">
                                             <ToggleSwitch
@@ -861,25 +760,6 @@
                                                 Minimum="1"
                                                 ToolTipService.ToolTip="{x:Bind AutoHidePlayBarTime.Value}"
                                                 Value="{x:Bind UI.AutoHidePlaybarTime, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="启用磁贴">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.EnableTile, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="启用磁贴背景" Visibility="{x:Bind UI.EnableTile, Mode=OneWay}">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.EnableTileBackground, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="删除磁贴缓存">
-                                            <Button
-                                                x:Name="BtnClearTileCache"
-                                                HorizontalAlignment="Right"
-                                                Click="BtnClearTileCache_Click"
-                                                Content="清理" />
                                         </controls3:SettingsCard>
                                     </controls3:SettingsExpander.Items>
                                 </controls3:SettingsExpander>
@@ -909,26 +789,6 @@
                                                 MinWidth="10"
                                                 HorizontalAlignment="Right"
                                                 IsOn="{x:Bind UI.ExpandAnimation, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Description="与阴影冲突" Header="歌词页面专辑封面呼吸动画">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.ExpandAlbumBreath, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="启用触摸手势控制 (歌词页面-专辑封面)">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind UI.EnableTouchGestureAction, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="触摸手势模式">
-                                            <ComboBox HorizontalAlignment="Right" SelectedIndex="{x:Bind UI.GestureMode, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}">
-                                                <ComboBoxItem Content="基本手势" />
-                                                <ComboBoxItem Content="平移" />
-                                                <ComboBoxItem Content="搓碟" />
-                                                <ComboBoxItem Content="真·搓碟" />
-                                            </ComboBox>
                                         </controls3:SettingsCard>
                                     </controls3:SettingsExpander.Items>
                                 </controls3:SettingsExpander>
@@ -969,47 +829,14 @@
                                                     IsReadOnly="True"
                                                     Text="{x:Bind Download.DownloadDirectory, Mode=OneWay}" />
                                                 <Button
+                                                    Click="ButtonDownloadReset_OnClick"
+                                                    Content="恢复默认"
+                                                    Visibility="{x:Bind Download.DownloadDirectoryIsCustom, Mode=OneWay}" />
+                                                <Button
                                                     x:Name="ButtonDownloadSelect"
                                                     Click="ButtonDownloadSelect_OnClick"
                                                     Content="选择" />
                                             </StackPanel>
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="搜索路径">
-                                            <StackPanel
-                                                HorizontalAlignment="Right"
-                                                Orientation="Horizontal"
-                                                Spacing="8">
-                                                <TextBox
-                                                    x:Name="TextBoxSearchingDir"
-                                                    Width="256"
-                                                    IsReadOnly="True"
-                                                    Text="{x:Bind LocalLibrary.SearchDirectory, Mode=OneWay}" />
-                                                <Button
-                                                    x:Name="ButtonSearchingSelect"
-                                                    Click="ButtonSearchingSelect_OnClick"
-                                                    Content="选择" />
-                                            </StackPanel>
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="缓存路径">
-                                            <StackPanel
-                                                HorizontalAlignment="Right"
-                                                Orientation="Horizontal"
-                                                Spacing="8">
-                                                <TextBox
-                                                    x:Name="TextBoxCacheDir"
-                                                    Width="256"
-                                                    Text="{x:Bind Playback.CacheDirectory, Mode=OneWay}" />
-                                                <Button
-                                                    x:Name="ButtonCacheSelect"
-                                                    Click="ButtonCacheSelect_OnClick"
-                                                    Content="选择" />
-                                            </StackPanel>
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="清理所有缓存">
-                                            <Button
-                                                HorizontalAlignment="Right"
-                                                Click="BtnClearCache_Click"
-                                                Content="清理" />
                                         </controls3:SettingsCard>
                                     </controls3:SettingsExpander.Items>
                                 </controls3:SettingsExpander>
@@ -1081,18 +908,6 @@
                                         </TransitionCollection>
                                     </controls3:SettingsExpander.Transitions>
                                     <controls3:SettingsExpander.Items>
-                                        <controls3:SettingsCard Header="下载歌词">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind Lyric.DownloadLyric, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
-                                        <controls3:SettingsCard Header="下载翻译">
-                                            <ToggleSwitch
-                                                MinWidth="10"
-                                                HorizontalAlignment="Right"
-                                                IsOn="{x:Bind Lyric.DownloadTranslation, Mode=TwoWay}" />
-                                        </controls3:SettingsCard>
                                         <controls3:SettingsCard Header="写音乐信息">
                                             <ToggleSwitch
                                                 MinWidth="10"
@@ -1117,22 +932,6 @@
                                         </controls3:SettingsCard>
                                     </controls3:SettingsExpander.Items>
                                 </controls3:SettingsExpander>
-
-                                <controls3:SettingsCard>
-                                    <controls3:SettingsCard.Header>
-                                        <HyperlinkButton
-                                            x:Name="ClearHistory"
-                                            Click="ClearHistory_Click"
-                                            Content="清除历史记录">
-                                            <HyperlinkButton.Transitions>
-                                                <TransitionCollection>
-                                                    <RepositionThemeTransition />
-                                                </TransitionCollection>
-                                            </HyperlinkButton.Transitions>
-                                        </HyperlinkButton>
-                                    </controls3:SettingsCard.Header>
-                                </controls3:SettingsCard>
-
 
                             </StackPanel>
                         </Grid>
@@ -1205,32 +1004,8 @@
                                         Margin="0,0,-100,0"
                                         IsChecked="{x:Bind Api.UseHttp, Mode=TwoWay}" />
                                 </controls3:SettingsCard>
-                                <controls3:SettingsCard Description="自动加载更多内容, 3 秒一次请求, 可能会导致风控" Header="使用贪婪加载">
-                                    <CheckBox Margin="0,0,-100,0" IsChecked="{x:Bind Api.GreedilyLoadPlayContainerItems, Mode=TwoWay}" />
-                                </controls3:SettingsCard>
-                                <controls3:SettingsCard Header="贪婪加载完成时自动将加载到的歌曲添加到播放列表">
-                                    <CheckBox Margin="0,0,-100,0" IsChecked="{x:Bind Api.AutoAddGreedilyLoadedSongsToPlayList, Mode=TwoWay}" />
-                                </controls3:SettingsCard>
-                                <controls3:SettingsCard Header="在播放时才获取播放链接">
-                                    <CheckBox
-                                        x:Name="LazySongUrlGetCheck"
-                                        Margin="0,0,-100,0"
-                                        IsChecked="{x:Bind Api.SongUrlLazyGet, Mode=TwoWay}" />
-                                </controls3:SettingsCard>
-                                <controls3:SettingsCard Header="开启高级音乐历史存储 (超过 100 首)">
-                                    <CheckBox Margin="0,0,-100,0" IsChecked="{x:Bind LocalLibrary.AdvancedMusicHistoryStorage, Mode=TwoWay}" />
-                                </controls3:SettingsCard>
-                                <controls3:SettingsCard Description="将会在第二次请求时加速请求, 离线时从本地缓存获取" Header="开启请求数据缓存">
-                                    <CheckBox Margin="0,0,-100,0" IsChecked="{x:Bind Api.EnableApiCache, Mode=TwoWay}" />
-                                </controls3:SettingsCard>
-                                <controls3:SettingsCard Header="开启播放音频缓存">
-                                    <CheckBox Margin="0,0,-100,0" IsChecked="{x:Bind Playback.EnableCache, Mode=TwoWay}" />
-                                </controls3:SettingsCard>
-                                <controls3:SettingsCard Header="本地文件扫描渐进式加载 (Progressive Loading)">
-                                    <CheckBox Margin="0,0,-100,0" IsChecked="{x:Bind LocalLibrary.LocalProgressiveLoad, Mode=TwoWay}" />
-                                </controls3:SettingsCard>
                                 <controls3:SettingsCard Header="私人 FM 时使用 私人 DJ">
-                                    <CheckBox Margin="0,0,-100,0" IsChecked="{x:Bind LastFM.UseAiDj, Mode=TwoWay}" />
+                                    <CheckBox Margin="0,0,-100,0" IsChecked="{x:Bind Playback.UseAiDj, Mode=TwoWay}" />
                                 </controls3:SettingsCard>
                                 <controls3:SettingsCard Header="保持屏幕常亮">
                                     <CheckBox
@@ -1238,14 +1013,6 @@
                                         Checked="DisplayMaintain_OnChecked"
                                         IsChecked="{x:Bind UI.DisplayMaintain, Mode=TwoWay}"
                                         Unchecked="DisplayMaintain_OnUnchecked" />
-                                </controls3:SettingsCard>
-                                <controls3:SettingsCard Header="开启 UI 音效">
-                                    <CheckBox
-                                        x:Name="ControlSoundCheck"
-                                        Margin="0,0,-100,0"
-                                        Checked="ControlSoundChecked"
-                                        IsChecked="{x:Bind UI.UISound, Mode=TwoWay}"
-                                        Unchecked="ControlSoundUnChecked" />
                                 </controls3:SettingsCard>
                                 <controls3:SettingsCard Header="尝试绕过 CheckToken 接口 (可能被检测)">
                                     <CheckBox Margin="0,0,-100,0" IsChecked="{x:Bind Api.EnableCheckTokenApi, Mode=TwoWay}" />
@@ -1788,6 +1555,35 @@
                                                 Tapped="UIElement_OnTapped">
                                                 <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/Clrs17" />
                                                 <HyperlinkButton Content="知乎" NavigateUri="https://www.zhihu.com/people/ClarisS01017" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                    <Border
+                                        Height="64"
+                                        Background="{StaticResource CardBackgroundFillColorDefaultBrush}"
+                                        BorderBrush="{StaticResource CardBorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="{StaticResource ControlCornerRadius}"
+                                        Tapped="UIElement_OnTapped">
+                                        <Grid Margin="8">
+                                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                                <PersonPicture Height="44" ProfilePicture="https://q.qlogo.cn/g?b=qq&amp;nk=10510544&amp;s=100" />
+                                                <StackPanel>
+                                                    <TextBlock
+                                                        Margin="1,0,0,0"
+                                                        Style="{StaticResource SubtitleTextBlockStyle}"
+                                                        Text="Gaimoy" />
+                                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                                        <TextBlock Text="Developer" />
+                                                        <TextBlock Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}" Text="🐖🐖🐖" />
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </StackPanel>
+                                            <StackPanel
+                                                HorizontalAlignment="Right"
+                                                Orientation="Horizontal"
+                                                Tapped="UIElement_OnTapped">
+                                                <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/Gaimoydev" />
                                             </StackPanel>
                                         </Grid>
                                     </Border>

@@ -23,23 +23,26 @@ using Windows.UI.Xaml.Controls.Primitives;
 using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Navigation;
 using CommunityToolkit.Mvvm.DependencyInjection;
+using CommunityToolkit.WinUI;
 using HyPlayer.Application.Notifications;
+using HyPlayer.Application.Loading;
 using HyPlayer.Classes;
 using HyPlayer.Domain.Settings;
-using HyPlayer.Features.History.Services;
+using HyPlayer.Features.Lyrics.Effects;
 using HyPlayer.Features.Lyrics.Services;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.Features.Settings.Services;
+using HyPlayer.LyricRenderer.Abstraction;
 using HyPlayer.Platform.Runtime.Background;
-using HyPlayer.Platform.Storage.Cache;
 using HyPlayer.Platform.SystemServices;
-using HyPlayer.Platform.Tiles;
+using HyPlayer.Platform.Xaml;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
 using HyPlayer.Shell;
+using HyPlayer.Shell.Navigation;
 using HyPlayer.Shell.Navigation.Services;
 using HyPlayer.UI.Dialogs;
+using HyPlayer.UWP.Chopin.Abstractions.Models;
 using Kawazu;
-using LiteFM;
 using Microsoft.Graphics.Canvas.Text;
 using WinRT;
 using Point = Windows.Foundation.Point;
@@ -56,20 +59,17 @@ namespace HyPlayer.Features.Settings;
 public sealed partial class Settings : Page
 {
     private static readonly string[] _localeList = ["zh-cn"];
-    private readonly IHistoryService _history = Ioc.Default.GetRequiredService<IHistoryService>();
     private readonly INavigationService _navigation = Ioc.Default.GetRequiredService<INavigationService>();
     private readonly INotificationService _notification = Ioc.Default.GetRequiredService<INotificationService>();
 
     private readonly IPlaybackControlService _playbackControl =
         Ioc.Default.GetRequiredService<IPlaybackControlService>();
 
-    private readonly IPlaybackMemoryService _playbackMemory = Ioc.Default.GetRequiredService<IPlaybackMemoryService>();
 
     private readonly IProviderNetworkConfigurationProvidable _providerNetworkConfiguration =
         Ioc.Default.GetRequiredService<IProviderNetworkConfigurationProvidable>();
 
     private readonly IBackgroundTaskRunner _taskRunner = Ioc.Default.GetRequiredService<IBackgroundTaskRunner>();
-    private readonly ITileService _tileService = Ioc.Default.GetRequiredService<ITileService>();
     private int _elapse = 10;
 
     private bool _isUpdatingControls;
@@ -78,9 +78,10 @@ public sealed partial class Settings : Page
     public UISettings UI { get; } = Ioc.Default.GetRequiredService<UISettings>();
     public ApiSettings Api { get; } = Ioc.Default.GetRequiredService<ApiSettings>();
     public LyricSettings Lyric { get; } = Ioc.Default.GetRequiredService<LyricSettings>();
-    public LastFMSettings LastFM { get; } = Ioc.Default.GetRequiredService<LastFMSettings>();
     public DownloadSettings Download { get; } = Ioc.Default.GetRequiredService<DownloadSettings>();
-    public LocalLibrarySettings LocalLibrary { get; } = Ioc.Default.GetRequiredService<LocalLibrarySettings>();
+
+    private readonly ILyricRenderSettingsService _lyricRenderSettings =
+        Ioc.Default.GetRequiredService<ILyricRenderSettingsService>();
 
     public Settings()
     {
@@ -91,14 +92,12 @@ public sealed partial class Settings : Page
     private void TransitionMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (TransitionMode.SelectedValue is not string transitionId
-            || transitionId is not ("dir" or "gap" or "xfd")
+            || transitionId is not ("dir" or "gap" or "xfd" or "fde")
             || transitionId == Playback.TransitionId)
             return;
 
         Playback.TransitionId = transitionId;
-        _taskRunner.Forget(
-            _playbackControl.SetTransitionAsync(transitionId),
-            "change track transition");
+        _taskRunner.Forget(_playbackControl.SetTransitionAsync(transitionId));
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -128,12 +127,16 @@ public sealed partial class Settings : Page
             $"Version {version.Major}.{version.Minor}.{version.Build}.{version.Revision}  (#{BuildInfo.CommitSha[..7]}@{BuildInfo.BuildBranchId})";
         var deviceInfo = new EasClientDeviceInformation();
         DeviceInfo.Text = deviceInfo.Id.ToString();
+        UntimedSweepToggle.IsOn = IsUntimedSweepDisabled();
         _isUpdatingControls = false;
 #if DEBUG
         VersionCode.Text += " Debug";
 #endif
-        FontBox.ItemsSource = GetAllFonts();
+        FontBox.ItemsSource = SystemFonts.Value;
     }
+
+    public static readonly Lazy<List<FontInfo>> SystemFonts =
+        new(GetAllFonts, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
@@ -259,55 +262,32 @@ public sealed partial class Settings : Page
         };
         folderPicker.FileTypeFilter.Add("*");
         var folder = await folderPicker.PickSingleFolderAsync();
-        if (folder != null)
+        if (folder != null && await FolderAccessGuard.EnsureWritableAsync(folder, "下载的歌曲"))
         {
             StorageApplicationPermissions.FutureAccessList.AddOrReplace("downloadFolder", folder);
             Download.DownloadDirectory = folder.Path;
         }
     }
 
-    private async void ButtonSearchingSelect_OnClick(object sender, RoutedEventArgs e)
+    private async void ButtonDownloadReset_OnClick(object sender, RoutedEventArgs e)
     {
-        var folderPicker = new FolderPicker
+        StorageFolder target;
+        try
         {
-            SuggestedStartLocation = PickerLocationId.Desktop
-        };
-        folderPicker.FileTypeFilter.Add("*");
-        var folder = await folderPicker.PickSingleFolderAsync();
-        if (folder != null)
-        {
-            StorageApplicationPermissions.FutureAccessList.AddOrReplace("searchingFolder", folder);
-            LocalLibrary.SearchDirectory = folder.Path;
+            target = await StorageFolder.GetFolderFromPathAsync(await Download.GetDefaultDownloadDirectoryAsync());
         }
-    }
+        catch (Exception ex)
+        {
+            _notification.ShowMessage("无法恢复默认下载路径", ex.Message);
+            return;
+        }
 
+        Download.ResetDownloadDirectory();
+    }
 
     private void UIElement_OnTapped(object sender, TappedRoutedEventArgs tappedRoutedEventArgs)
     {
         if (_elapse-- <= 0) _navigation.Navigate(typeof(TestPage));
-    }
-
-
-    private void ControlSoundChecked(object sender, RoutedEventArgs e)
-    {
-        if (_isUpdatingControls) return;
-        UI.UISound = true;
-        ElementSoundPlayer.State = ElementSoundPlayerState.On;
-        ElementSoundPlayer.SpatialAudioMode = ElementSpatialAudioMode.On;
-    }
-
-    private void ControlSoundUnChecked(object sender, RoutedEventArgs e)
-    {
-        if (_isUpdatingControls) return;
-        UI.UISound = false;
-        ElementSoundPlayer.State = ElementSoundPlayerState.Off;
-        ElementSoundPlayer.SpatialAudioMode = ElementSpatialAudioMode.Off;
-    }
-
-    private async void ClearHistory_Click(object sender, RoutedEventArgs e)
-    {
-        await _history.ClearHistoryAsync();
-        await _playbackMemory.ClearAsync();
     }
 
 
@@ -317,29 +297,6 @@ public sealed partial class Settings : Page
         var dp = new DataPackage();
         dp.SetText(deviceInfo.Id.ToString());
         Clipboard.SetContent(dp);
-    }
-
-    private void NBShadowDepth_OnValueChanged(object o, RangeBaseValueChangedEventArgs rangeBaseValueChangedEventArgs)
-    {
-        if (_isUpdatingControls) return;
-        var size = (int)SliderAlbumShadowDepth.Value;
-        UI.ExpandedCoverShadowDepth = Math.Max(0, size);
-    }
-
-
-    private async void ButtonCacheSelect_OnClick(object sender, RoutedEventArgs e)
-    {
-        var folderPicker = new FolderPicker
-        {
-            SuggestedStartLocation = PickerLocationId.Desktop
-        };
-        folderPicker.FileTypeFilter.Add("*");
-        var folder = await folderPicker.PickSingleFolderAsync();
-        if (folder != null)
-        {
-            StorageApplicationPermissions.FutureAccessList.AddOrReplace("cacheFolder", folder);
-            Playback.CacheDirectory = folder.Path;
-        }
     }
 
     private void StackPanel_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
@@ -435,36 +392,6 @@ public sealed partial class Settings : Page
         _ = UpdateManager.GetUserCanaryChannelAvailability(canaryEmail.Text);
     }
 
-    private void ResetPureLyricIdleColor(object sender, RoutedEventArgs e)
-    {
-        Lyric.PureLyricIdleColor = null;
-    }
-
-    private void ConfirmPureLyricIdleColor(object sender, RoutedEventArgs e)
-    {
-        Lyric.PureLyricIdleColor = PureLyricIdle.SelectedColor;
-    }
-
-    private void ResetPureLyricFocusingColor(object sender, RoutedEventArgs e)
-    {
-        Lyric.PureLyricFocusingColor = null;
-    }
-
-    private void ConfirmPureLyricFocusingColor(object sender, RoutedEventArgs e)
-    {
-        Lyric.PureLyricFocusingColor = PureLyricFocusing.SelectedColor;
-    }
-
-    private void ResetKaraokLyricFocusingColor(object sender, RoutedEventArgs e)
-    {
-        Lyric.KaraokeLyricFocusingColor = null;
-    }
-
-    private void ConfirmKaraokLyricFocusingColor(object sender, RoutedEventArgs e)
-    {
-        Lyric.KaraokeLyricFocusingColor = KaraokLyricFocusing.SelectedColor;
-    }
-
     private async void AboutRomaji_Click(object sender, RoutedEventArgs e)
     {
         await AboutRomajiDialog.ShowAsync();
@@ -478,32 +405,6 @@ public sealed partial class Settings : Page
     private void DisplayMaintain_OnUnchecked(object sender, RoutedEventArgs e)
     {
         Ioc.Default.GetRequiredService<IDisplayKeepAwakeService>().RequestRelease();
-    }
-
-    private async void BtnClearCache_Click(object sender, RoutedEventArgs e)
-    {
-        await SimpleCacher.ClearAllCacheAsync();
-        var folder = await StorageFolder.GetFolderFromPathAsync(Playback.CacheDirectory);
-        var files = await folder.GetFilesAsync();
-        foreach (var file in files)
-            if (file.FileType == ".flac" || file.FileType == ".mp3")
-                await file.DeleteAsync();
-    }
-
-    private void LogoffLastFMAccount_Click(object sender, RoutedEventArgs e)
-    {
-        LastFM.LastFMSession = null;
-    }
-
-    private void LoginLastFMAccount_Click(object sender, RoutedEventArgs e)
-    {
-        _ = Launcher.LaunchUriAsync(new Uri(
-            $"https://www.last.fm/api/auth?api_key={Ioc.Default.GetRequiredService<LastFMClient>().Options.ApiKey}&cb=hyplayer://link.last.fm"));
-    }
-
-    private void BtnClearTileCache_Click(object sender, RoutedEventArgs e)
-    {
-        _tileService.ClearAllTiles();
     }
 
     private async void OpenLyricEffectSettings_Click(object sender, RoutedEventArgs e)
@@ -521,6 +422,31 @@ public sealed partial class Settings : Page
     private async void OpenFocusedLyricEffectSettings_Click(object sender, RoutedEventArgs e)
     {
         await new HyPlayer.UI.Dialogs.FocusedLyricEffectSettingsDialog().ShowAsync();
+        _isUpdatingControls = true;
+        UntimedSweepToggle.IsOn = IsUntimedSweepDisabled();
+        _isUpdatingControls = false;
+    }
+
+    private bool IsUntimedSweepDisabled()
+    {
+        var focused = _lyricRenderSettings.Current.Focused;
+        return focused.UntimedHighlight != UntimedHighlightMode.InferWords &&
+               focused.UntimedLift != UntimedLiftMode.InferWords;
+    }
+
+    private void UntimedSweepToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isUpdatingControls || UntimedSweepToggle.IsOn == IsUntimedSweepDisabled()) return;
+        var current = _lyricRenderSettings.Current;
+        var disabled = UntimedSweepToggle.IsOn;
+        _lyricRenderSettings.Commit(current with
+        {
+            Focused = current.Focused with
+            {
+                UntimedHighlight = disabled ? UntimedHighlightMode.WholeLine : UntimedHighlightMode.InferWords,
+                UntimedLift = disabled ? UntimedLiftMode.DoNotLift : UntimedLiftMode.InferWords
+            }
+        });
     }
 
 }
