@@ -8,5 +8,5 @@ public interface IChopinPlaybackSourceResource
 {
     double? SuggestedVolume { get; }
 
-    Task<AudioGraphPlaybackSource?> CreatePlaybackSourceAsync(CancellationToken ctk = default);
+    Task<AudioGraphPlaybackSource?> CreatePlaybackSourceAsync(bool primary, CancellationToken ctk = default);
 }

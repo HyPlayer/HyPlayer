@@ -9,7 +9,6 @@ using HyPlayer.PlayCore.Abstraction.Models.AudioServiceComponents;
 using HyPlayer.PlayCore.Abstraction.Models.Resources;
 using HyPlayer.UWP.Chopin.Abstractions.Interfaces;
 using HyPlayer.UWP.Chopin.Abstractions.Models;
-using static HyPlayer.PlayCore.Abstraction.Interfaces.AudioServices.IPlaybackSpeedChangeable;
 
 namespace HyPlayer.Platform.Playback.AudioServices;
 
@@ -21,7 +20,6 @@ public sealed class ChopinAudioService :
     IAudioTicketSeekableService,
     IOutgoingVolumeChangeable,
     IAudioTicketVolumeChangeable,
-    IPlaybackRateChangeableService,
     IPreparedAudioTicketService,
     IAudioTicketListProvidable
 {
@@ -30,11 +28,16 @@ public sealed class ChopinAudioService :
     private readonly PlaybackSettings _setting;
     private readonly List<ChopinAudioTicket> _tickets = [];
     private readonly object _ticketSyncRoot = new();
+    private ChopinAudioTicket? _lastPreparedTicket;
+    private long _pendingFadeInTicks;
+    private bool _audioGainEnabled;
+    private double _lastPrimaryGain = 1d;
 
     public ChopinAudioService(IPlayer player, PlaybackSettings setting)
     {
         _player = player;
         _setting = setting;
+        _audioGainEnabled = setting.EnableAudioGain;
     }
 
     public override string Id => "hyplayer.chopin";
@@ -76,29 +79,52 @@ public sealed class ChopinAudioService :
 
     public void SetAudioGainEnabled(bool enabled)
     {
-        List<ChopinAudioTicket> tickets;
         lock (_ticketSyncRoot)
         {
-            tickets = [.. _tickets];
-        }
+            _audioGainEnabled = enabled;
+            if (!enabled) _lastPrimaryGain = 1d;
 
-        foreach (var ticket in tickets)
+            // An already prepared track may need the primary track's newly enabled gain.
+            var primary = _tickets.Find(t => ReferenceEquals(t.PlaybackSource, _player.PrimaryPlaybackSource));
+            if (primary is not null)
+                _lastPrimaryGain = ResolveAudioGain(primary.MusicResource);
+
+            foreach (var ticket in _tickets)
+            {
+                try
+                {
+                    RefreshAudioGain(ticket);
+                }
+                catch (ArgumentException)
+                {
+                    // The source may already be disconnected during disposal.
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The player is shutting down.
+                }
+            }
+        }
+    }
+
+    private double ResolveAudioGain(MusicResourceBase resource) =>
+        AudioGainCalculator.Calculate(resource as IAudioGainMetadata, _audioGainEnabled, _lastPrimaryGain);
+
+    private void RefreshAudioGain(ChopinAudioTicket ticket)
+    {
+        var gain = ResolveAudioGain(ticket.MusicResource);
+        if (gain == ticket.AudioGain) return;
+        _player.SetPlaybackSourceAudioGain(gain, ticket.PlaybackSource);
+        ticket.AudioGain = gain;
+    }
+
+    private void RememberPrimaryGain(ChopinAudioTicket ticket)
+    {
+        // Preloading or playing a secondary source during a fade must not change the fallback.
+        lock (_ticketSyncRoot)
         {
-            var metadata = ticket.MusicResource as IAudioGainMetadata;
-            var audioGain = AudioGainCalculator.Calculate(metadata, enabled);
-            try
-            {
-                _player.SetPlaybackSourceAudioGain(audioGain, ticket.PlaybackSource);
-                ticket.AudioGain = audioGain;
-            }
-            catch (ArgumentException)
-            {
-                // The ticket may have been disconnected after the snapshot was taken.
-            }
-            catch (ObjectDisposedException)
-            {
-                // The player is shutting down; no connected source remains to update.
-            }
+            if (ReferenceEquals(_player.PrimaryPlaybackSource, ticket.PlaybackSource))
+                _lastPrimaryGain = ticket.AudioGain;
         }
     }
 
@@ -121,19 +147,11 @@ public sealed class ChopinAudioService :
         ctk.ThrowIfCancellationRequested();
         if (ticket is ChopinAudioTicket chopinTicket)
         {
+            RememberPrimaryGain(chopinTicket);
             _player.PlayPlaybackSource(chopinTicket.PlaybackSource);
-            _player.PlayAll();
+            _player.PlayAll(TimeSpan.FromTicks(Interlocked.Exchange(ref _pendingFadeInTicks, 0)));
             chopinTicket.Status = AudioTicketStatus.Playing;
         }
-
-        return Task.CompletedTask;
-    }
-
-    public Task ChangePlaybackSpeedAsync(AudioTicketBase ticket, double playbackSpeed, CancellationToken ctk = default)
-    {
-        ctk.ThrowIfCancellationRequested();
-        if (ticket is ChopinAudioTicket chopinTicket)
-            _player.SetPlaybackSourceSpeed(playbackSpeed, chopinTicket.PlaybackSource);
 
         return Task.CompletedTask;
     }
@@ -142,10 +160,62 @@ public sealed class ChopinAudioService :
         MusicResourceBase musicResource,
         CancellationToken ctk = default)
     {
-        return await CreateAudioTicketAsync(
+        var ticket = await CreateAudioTicketAsync(
             musicResource,
             false,
             ctk: ctk).ConfigureAwait(false);
+        Volatile.Write(ref _lastPreparedTicket, ticket);
+        return ticket;
+    }
+
+    public IPlaybackSource? TakeLastPreparedSource()
+    {
+        return Interlocked.Exchange(ref _lastPreparedTicket, null)?.PlaybackSource;
+    }
+
+    public void FadeInNextPlay(TimeSpan duration)
+    {
+        Interlocked.Exchange(ref _pendingFadeInTicks, Math.Max(0, duration.Ticks));
+    }
+
+    public Task<bool> RampVolumeAsync(IPlaybackSource source, double volume, TimeSpan duration)
+    {
+        try
+        {
+            var ramp = _player.RampPlaybackSourceVolumeAsync(source, volume, duration);
+            lock (_ticketSyncRoot)
+            {
+                foreach (var ticket in _tickets)
+                    if (ReferenceEquals(ticket.PlaybackSource, source))
+                        ticket.Volume = volume;
+            }
+
+            return ramp;
+        }
+        catch (ArgumentException)
+        {
+            return Task.FromResult(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return Task.FromResult(false);
+        }
+    }
+
+    public double GetVolume(IPlaybackSource source)
+    {
+        try
+        {
+            return _player.GetPlaybackSourceOutputVolume(source);
+        }
+        catch (ArgumentException)
+        {
+            return 1d;
+        }
+        catch (ObjectDisposedException)
+        {
+            return 1d;
+        }
     }
 
     public Task SetPrimaryAudioTicketAsync(AudioTicketBase ticket, CancellationToken ctk = default)
@@ -155,6 +225,7 @@ public sealed class ChopinAudioService :
             throw new ArgumentException("Ticket does not belong to Chopin.", nameof(ticket));
 
         _player.SetPrimaryPlaybackSource(chopinTicket.PlaybackSource);
+        RememberPrimaryGain(chopinTicket);
         return Task.CompletedTask;
     }
 
@@ -191,12 +262,11 @@ public sealed class ChopinAudioService :
         try
         {
             var targetVolume = initialVolume ?? 1d;
-            var audioGain = AudioGainCalculator.Calculate(
-                musicResource as IAudioGainMetadata,
-                _setting.EnableAudioGain);
+            double audioGain;
+            lock (_ticketSyncRoot) audioGain = ResolveAudioGain(musicResource);
             if (musicResource is IChopinPlaybackSourceResource chopinResource)
             {
-                source = await chopinResource.CreatePlaybackSourceAsync(ctk);
+                source = await chopinResource.CreatePlaybackSourceAsync(setAsPrimarySource, ctk);
                 if (source is null)
                     throw new ArgumentException("Music resource did not create a playback source.",
                         nameof(musicResource));
@@ -231,6 +301,7 @@ public sealed class ChopinAudioService :
 
             lock (_ticketSyncRoot)
             {
+                RefreshAudioGain(ticket);
                 _tickets.Add(ticket);
             }
 
