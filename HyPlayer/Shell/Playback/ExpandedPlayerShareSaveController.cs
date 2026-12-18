@@ -6,12 +6,12 @@ using System.Threading.Tasks;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Windows.Storage.Pickers;
-using Windows.Storage.Streams;
+using System.IO;
+using Windows.Graphics.Imaging;
 using HyPlayer.Application.Notifications;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.PlayCore.Abstraction;
 using HyPlayer.UI.Dialogs;
-using Buffer = Windows.Storage.Streams.Buffer;
 
 #endregion
 
@@ -58,7 +58,7 @@ public sealed class ExpandedPlayerShareSaveController
     {
         try
         {
-            using var coverStream = _state.CoverStream.CloneStream();
+            if (_state.CoverUri is not { } uri) return;
             var filepicker = new FileSavePicker
             {
                 SuggestedFileName = (_playCore.CurrentSong?.Name ?? _state.NowPlayingSnapshot?.Name ?? "Cover") +
@@ -66,9 +66,19 @@ public sealed class ExpandedPlayerShareSaveController
             };
             filepicker.FileTypeChoices.Add("图片文件", [".png", ".jpg"]);
             var file = await filepicker.PickSaveFileAsync();
-            var buffer = new Buffer((uint)coverStream.Size);
-            await coverStream.ReadAsync(buffer, (uint)coverStream.Size, InputStreamOptions.None);
-            await FileIO.WriteBufferAsync(file, buffer);
+            if (file is null) return;
+            var bytes = await _httpClient.GetByteArrayAsync(uri);
+            using var input = new System.IO.MemoryStream(bytes).AsRandomAccessStream();
+            var decoder = await BitmapDecoder.CreateAsync(input);
+            using var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore);
+            using var transaction = await file.OpenTransactedWriteAsync();
+            transaction.Stream.Size = 0;
+            var format = file.FileType.Equals(".png", StringComparison.OrdinalIgnoreCase)
+                ? BitmapEncoder.PngEncoderId : BitmapEncoder.JpegEncoderId;
+            var encoder = await BitmapEncoder.CreateAsync(format, transaction.Stream);
+            encoder.SetSoftwareBitmap(bitmap);
+            await encoder.FlushAsync();
+            await transaction.CommitAsync();
         }
         catch (Exception ex)
         {
@@ -76,12 +86,4 @@ public sealed class ExpandedPlayerShareSaveController
         }
     }
 
-    /// <summary>Open the lyric-share dialog with the current lyric lines.</summary>
-    public void ShowLyricShareDialog()
-    {
-        _ = new LyricShareDialog
-        {
-            Lyrics = _state.LyricInfo.Lyrics
-        }.ShowAsync();
-    }
 }

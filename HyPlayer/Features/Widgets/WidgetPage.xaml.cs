@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
@@ -46,7 +47,6 @@ public sealed partial class WidgetPage : Page
     private readonly IPlaybackControlService _control = Ioc.Default.GetRequiredService<IPlaybackControlService>();
     private readonly PlaybackStateService _state = Ioc.Default.GetRequiredService<PlaybackStateService>();
     private readonly AudioGraphPlayer _player = Ioc.Default.GetRequiredService<AudioGraphPlayer>();
-    private readonly ILyricService _lyricService = Ioc.Default.GetRequiredService<ILyricService>();
 
     private readonly ILyricRenderSettingsService _lyricRenderSettings =
         Ioc.Default.GetRequiredService<ILyricRenderSettingsService>();
@@ -55,6 +55,9 @@ public sealed partial class WidgetPage : Page
     private bool _windowClosedRegistered;
     private bool _lyricEventsRegistered;
     private bool _positionChangedBySeeking;
+    private long _lastProgressBucket = -1;
+    private long _lastSecond = -1;
+    private double _lastDuration;
     private readonly WeakEventListener<WidgetPage, object?, PropertyChangedEventArgs> _stateChangedListener;
     private readonly WeakEventListener<WidgetPage, object?, SeekRequestedEventArgs> _seekRequestedListener;
 
@@ -69,7 +72,7 @@ public sealed partial class WidgetPage : Page
         };
         _seekRequestedListener = new WeakEventListener<WidgetPage, object?, SeekRequestedEventArgs>(this)
         {
-            OnEventAction = static (instance, _, _) => instance.HyPlayList_OnManualSeek(),
+            OnEventAction = static (instance, _, args) => instance.HyPlayList_OnManualSeek(args.Position),
             OnDetachAction = weakEventListener => { _control.SeekRequested -= weakEventListener.OnEvent; }
         };
         _gameBarSettings = new GameBarSettings(Dispatcher);
@@ -128,6 +131,7 @@ public sealed partial class WidgetPage : Page
         _state.PropertyChanged += _stateChangedListener.OnEvent;
         _control.SeekRequested += _seekRequestedListener.OnEvent;
         _eventsRegistered = true;
+        HyPlayList_OnPlayPositionChange(_state.Position, true);
         TipContent.Visibility = Visibility.Collapsed;
         _lyricBox.Context.Debug = _setting.LyricRendererDebugMode;
         PlayStateIcon.Glyph = _state.IsPlaying ? "\uF8AE" : "\uF5B0";
@@ -199,6 +203,7 @@ public sealed partial class WidgetPage : Page
         switch (propertyName)
         {
             case nameof(PlaybackStateService.NowPlayingSnapshot):
+                HyPlayList_OnPlayPositionChange(_state.Position, true);
                 HyPlayList_OnPlayItemChange(_state.NowPlayingProviderItem, _state.NowPlayingSnapshot);
                 break;
             case nameof(PlaybackStateService.Position):
@@ -206,6 +211,10 @@ public sealed partial class WidgetPage : Page
                 break;
             case nameof(PlaybackStateService.IsPlaying):
                 HyPlayList_OnPlaybackStatusChanged();
+                HyPlayList_OnPlayPositionChange(_state.Position, true);
+                break;
+            case nameof(PlaybackStateService.Duration):
+                HyPlayList_OnPlayPositionChange(_state.Position, true);
                 break;
             case nameof(PlaybackStateService.LyricInfo):
                 LoadLyrics();
@@ -213,13 +222,14 @@ public sealed partial class WidgetPage : Page
         }
     }
 
-    private void HyPlayList_OnPlayPositionChange(TimeSpan position)
+    private void HyPlayList_OnPlayPositionChange(TimeSpan position, bool force = false)
     {
-        var durationMs = _state.NowPlayingSnapshot?.Duration ?? _state.NowPlayingProviderItem?.Duration ?? 0;
-        if (durationMs <= 0) return;
-
-        var progress = position.TotalMilliseconds / durationMs * 100;
-        var text = $"{position:mm\\:ss}/{TimeSpan.FromMilliseconds(durationMs):mm\\:ss}";
+        var durationMs = _state.Duration.TotalMilliseconds;
+        if (durationMs <= 0) durationMs = _state.NowPlayingSnapshot?.Duration ?? 0;
+        var bucket = position.Ticks / (250 * TimeSpan.TicksPerMillisecond);
+        if (!force && position.TotalMilliseconds < durationMs &&
+            System.Threading.Interlocked.Exchange(ref _lastProgressBucket, bucket) == bucket) return;
+        var progress = durationMs > 0 ? position.TotalMilliseconds / durationMs * 100 : 0;
         try
         {
             _ = Dispatcher.RunAsync(
@@ -227,7 +237,11 @@ public sealed partial class WidgetPage : Page
                 () =>
                 {
                     PositionProgressBar.Value = progress;
-                    CurrentPositionText.Text = text;
+                    var second = position.Ticks / TimeSpan.TicksPerSecond;
+                    if (second == _lastSecond && durationMs == _lastDuration) return;
+                    _lastSecond = second;
+                    _lastDuration = durationMs;
+                    CurrentPositionText.Text = $"{position:mm\\:ss}/{TimeSpan.FromMilliseconds(durationMs):mm\\:ss}";
                 });
         }
         catch
@@ -280,8 +294,9 @@ public sealed partial class WidgetPage : Page
         PlayBar.Visibility = Visibility.Visible;
     }
 
-    private void HyPlayList_OnManualSeek()
+    private void HyPlayList_OnManualSeek(TimeSpan position)
     {
+        HyPlayList_OnPlayPositionChange(position, true);
         _positionChangedBySeeking = true;
     }
 
@@ -306,13 +321,13 @@ public sealed partial class WidgetPage : Page
         AttachLyricEvents();
         _lyricBox.Context.LyricPaddingTopRatio = _setting.LyricPaddingTopRatio / 100f;
         _lyricBox.Context.Debug = _setting.LyricRendererDebugMode;
-        _lyricBox.Context.Effects.CacheRenderTarget = _setting.LyricCacheRenderTarget;
         _lyricBox.Context.LineRollingEaseCalculator = _setting.LineRollingCalculator switch
         {
             RollingCalculator.SinRollingCalculator => new SinRollingCalculator(),
             RollingCalculator.LyricifyRollingCalculator => new LyricifyRollingCalculator(),
             RollingCalculator.SyncRollingCalculator => new SyncRollingCalculator(),
             RollingCalculator.CircleEaseRollingCalculator => new CircleEaseRollingCalculator(),
+            RollingCalculator.PerLineSpringRollingCalculator => new PerLineSpringRollingCalculator(),
             _ => new ElasticEaseRollingCalculator()
         };
         _lyricBox.Context.Effects.TransliterationScanning = _setting.LyricRenderTransliterationScanning;
@@ -348,13 +363,18 @@ public sealed partial class WidgetPage : Page
         _lyricEventsRegistered = false;
     }
 
+    private readonly LyricClock _lyricClock = new();
+    private readonly LyricTrackGuard _lyricTrackGuard = new();
+
     private void LyricBox_OnBeforeRender(LyricRenderView view)
     {
-        if (_player.PrimaryAudioInputNode == null) return;
         _lyricBox.Context.IsPlaying = _state.IsPlaying;
-        long position = 0;
-        if (_player.PrimaryAudioInputNode != null)
-            position = (long)_player.PrimaryAudioInputNode.Position.TotalMilliseconds;
+        if (_lyricTrackGuard.Holds(_state.NowPlayingProviderItem, Stopwatch.GetTimestamp())) return;
+        var node = _player.PrimaryAudioInputNode;
+        if (node == null) return;
+        var seek = _positionChangedBySeeking;
+        var position = _lyricClock.Next(node, node.Position.TotalMilliseconds,
+            _player.GlobalPlaybackStatus == PlaybackStatus.Playing, 1, seek);
         if (position < _lyricBox.Context.CurrentLyricTime)
         {
             _lyricBox.Context.CurrentLyricTime = position;
@@ -365,7 +385,7 @@ public sealed partial class WidgetPage : Page
             _lyricBox.Context.CurrentLyricTime = position;
         }
 
-        _lyricBox.Context.IsSeek = _positionChangedBySeeking;
+        _lyricBox.Context.IsSeek = seek;
         _positionChangedBySeeking = false;
     }
 
@@ -394,22 +414,23 @@ public sealed partial class WidgetPage : Page
 
     private void LoadLyrics()
     {
-        var lyricInfo = _lyricService.CurrentLyricInfo;
-        var durationMs = _player.PrimaryAudioInputNode?.Duration.TotalMilliseconds ?? 0;
         if (_state.LyricInfo.PureLyricInfo is not HyALRCLyricInfo alrcLyricInfo)
             _lyricBox.SetLyricLines(LrcConverter.Convert(
                 Utils.ConvertToALRC(_state.LyricInfo.Lyrics,
                     _player.PrimaryAudioInputNode?.Duration.TotalMilliseconds ?? 0),
                 _state.LyricInfo.LyricMetadata,
                 _state.LyricInfo.SongMetadata,
-                _setting.OptimizeLyric));
+                _setting.OptimizeLyric,
+                _setting.GetInterludeBarThresholdMs()));
         else
             _lyricBox.SetLyricLines(LrcConverter.Convert(
                 alrcLyricInfo.ALRC,
                 alrcLyricInfo.LyricMetadata,
                 alrcLyricInfo.SongMetadata,
-                _setting.OptimizeLyric));
+                _setting.OptimizeLyric,
+                _setting.GetInterludeBarThresholdMs()));
         _lyricBox.ReflowTime(0);
+        _lyricTrackGuard.Adopt(_state.NowPlayingProviderItem);
         _ = Dispatcher.RunAsync(
             CoreDispatcherPriority.Normal,
             () => { _lyricBox.Redesign((float)LyricView.ActualWidth, (float)LyricView.ActualHeight, LyricView.Dpi); });

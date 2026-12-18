@@ -75,13 +75,23 @@ public partial class ExpandedPlayerViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] public partial SingleSongBase? NowPlayingProviderItem { get; set; }
 
-    [ObservableProperty] public partial PlaybackCurrentItemSnapshot? NowPlayingSnapshot { get; set; }
+    [ObservableProperty]
+    public partial PlaybackCurrentItemSnapshot? NowPlayingSnapshot { get; set; }
 
     [ObservableProperty] public partial bool IsPlaying { get; set; }
 
-    [ObservableProperty] public partial TimeSpan Position { get; set; }
+    [ObservableProperty]
+    public partial TimeSpan Duration { get; set; }
 
-    [ObservableProperty] public partial TimeSpan Duration { get; set; }
+    internal double DurationMilliseconds => Duration != TimeSpan.Zero
+        ? Duration.TotalMilliseconds : NowPlayingSnapshot?.Duration ?? 0;
+
+
+    internal void SeekToFraction(double value)
+    {
+        var duration = DurationMilliseconds;
+        if (duration > 0) SeekCommand.Execute(TimeSpan.FromMilliseconds(value * duration));
+    }
 
     [ObservableProperty] public partial double Volume { get; set; }
 
@@ -95,13 +105,14 @@ public partial class ExpandedPlayerViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] public partial string QualityTag { get; set; } = string.Empty;
 
+    [ObservableProperty] public partial bool IsLoadingTrack { get; set; }
+
     [ObservableProperty] public partial string SongName { get; set; }
 
     [ObservableProperty] public partial string Album { get; set; }
 
     [ObservableProperty] public partial string Artist { get; set; }
 
-    [ObservableProperty] public partial BitmapImage Cover { get; set; } = new(new Uri("ms-appx:///Assets/icon.png"));
 
     [ObservableProperty] public partial bool IsLiked { get; set; }
 
@@ -184,6 +195,7 @@ public partial class ExpandedPlayerViewModel : ObservableObject, IDisposable
 
     private void OnPlaybackStatePropertyChanged(string? propertyName)
     {
+        if (propertyName == nameof(PlaybackStateService.Position)) return;
         RunOnUIThread(() =>
         {
             switch (propertyName)
@@ -198,8 +210,23 @@ public partial class ExpandedPlayerViewModel : ObservableObject, IDisposable
                 case nameof(PlaybackStateService.LyricInfo):
                     LyricInfo = State.LyricInfo;
                     break;
-                case nameof(PlaybackStateService.Position):
-                    Position = State.Position;
+                case nameof(PlaybackStateService.Duration):
+                    Duration = State.Duration;
+                    break;
+                case nameof(PlaybackStateService.Volume):
+                    Volume = State.Volume;
+                    break;
+                case nameof(PlaybackStateService.ActiveStrategyId):
+                    ActiveStrategyId = State.ActiveStrategyId;
+                    break;
+                case nameof(PlaybackStateService.IsInFm):
+                    IsInFm = State.IsInFm;
+                    break;
+                case nameof(PlaybackStateService.QualityTag):
+                    QualityTag = State.QualityTag;
+                    break;
+                case nameof(PlaybackStateService.IsLoadingTrack):
+                    IsLoadingTrack = State.IsLoadingTrack;
                     break;
                 case nameof(PlaybackStateService.LyricIndex):
                     LyricIndex = State.LyricIndex;
@@ -219,13 +246,13 @@ public partial class ExpandedPlayerViewModel : ObservableObject, IDisposable
             State.NowPlayingSnapshot ?? PlaybackCurrentItemSnapshot.FromProvider(NowPlayingProviderItem);
         IsPlaying = State.IsPlaying;
         Volume = State.Volume;
-        Position = State.Position;
         Duration = State.Duration;
         ActiveStrategyId = State.ActiveStrategyId;
         LyricInfo = State.LyricInfo;
         LyricIndex = State.LyricIndex;
         IsInFm = State.IsInFm;
         QualityTag = State.QualityTag;
+        IsLoadingTrack = State.IsLoadingTrack;
         if (NowPlayingSnapshot != null)
         {
             SongName = NowPlayingSnapshot.Name;

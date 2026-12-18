@@ -1,16 +1,18 @@
 #region
 
 using System;
+using CommunityToolkit.Mvvm.Input;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Net.Http;
 using System.Numerics;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.Devices.Input;
+using Windows.Foundation;
 using Windows.Storage.Pickers;
-using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
@@ -22,11 +24,8 @@ using Windows.UI.Xaml.Hosting;
 using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Media;
 using Windows.UI.Xaml.Media.Animation;
-using Windows.UI.Xaml.Media.Imaging;
 using CommunityToolkit.Mvvm.DependencyInjection;
-using CommunityToolkit.WinUI.Animations;
 using CommunityToolkit.WinUI.Helpers;
-using CommunityToolkit.WinUI.Media;
 using HyPlayer.Application.Notifications;
 using HyPlayer.Application.State;
 using HyPlayer.Domain;
@@ -39,6 +38,7 @@ using HyPlayer.Features.Lyrics.Effects;
 using HyPlayer.Features.Lyrics.Services;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.LyricRenderer;
+using HyPlayer.LyricRenderer.Abstraction;
 using HyPlayer.LyricRenderer.Abstraction.Render;
 using HyPlayer.LyricRenderer.LyricLineRenderers;
 using HyPlayer.LyricRenderer.RollingCalculators;
@@ -75,16 +75,17 @@ public sealed partial class ExpandedPlayer : Page
 {
     private const float LyricBoxRightPadding = 32;
     private const double ResponsiveBreakpointWidth = 800;
-
-    public static readonly DependencyProperty NowPlaybackSpeedProperty = DependencyProperty.Register(
-        "NowPlaybackSpeed", typeof(string), typeof(ExpandedPlayer),
-        new PropertyMetadata("x1"));
+    private const double LyricFadeMilliseconds = 300;
+    private const float MaxBackgroundDim = 0.38f;
+    private const double LeftPanelShiftMilliseconds = 500;
+    private const double LyricCanvasIdlePauseMs = 1000;
+    private const double IdleOverlayRefreshMs = 250;
 
     private readonly DebugOverlayLayer _debugOverlayLayer;
     private readonly IsolationBackgroundLayer _isolationBackgroundLayer;
-    private readonly LikeAppleBackgroundLayer _likeAppleBackgroundLayer;
     private readonly ExpandedCanvasState _canvasState = new();
     private readonly WeakEventListener<ExpandedPlayer, object?, EventArgs> _enteredForegroundListener;
+    private readonly WeakEventListener<ExpandedPlayer, object?, HandledEventArgs> _escapeRequestedListener;
     private readonly ExpandedCanvasHost _expandedCanvasHost = new();
     private readonly IGlobalTimerService _globalTimer = Ioc.Default.GetRequiredService<IGlobalTimerService>();
     private readonly HttpClient _httpClient = Ioc.Default.GetRequiredService<HttpClient>();
@@ -111,6 +112,11 @@ public sealed partial class ExpandedPlayer : Page
     private readonly ExpandedPlayerShareSaveController? _shareSave;
     private readonly SpectrumLayer _spectrumLayer;
     private readonly WeakEventListener<ExpandedPlayer, object?, PropertyChangedEventArgs> _stateChangedListener;
+    private readonly WeakEventListener<ExpandedPlayer, object?, PropertyChangedEventArgs> _lyricSettingsChangedListener;
+    private readonly WeakEventListener<ExpandedPlayer, object?, PropertyChangedEventArgs> _uiSettingsChangedListener;
+
+    private readonly WeakEventListener<ExpandedPlayer, object?, PropertyChangedEventArgs>
+        _playbackSettingsChangedListener;
 
     private readonly IPlaybackSurfaceCoordinator _surfaceCoordinator =
         Ioc.Default.GetRequiredService<IPlaybackSurfaceCoordinator>();
@@ -119,31 +125,39 @@ public sealed partial class ExpandedPlayer : Page
     private readonly WeakEventListener<ExpandedPlayer, object?, PropertyChangedEventArgs> _surfaceStoreChangedListener;
     private readonly IBackgroundTaskRunner _taskRunner = Ioc.Default.GetRequiredService<IBackgroundTaskRunner>();
 
-
-    private readonly Storyboard _bpmAniStoryboard = new();
-
-    private readonly Storyboard _luminousColorsRotateStoryBoard = new();
-    private List<Color> _albumColors = [];
-    private List<Vector3> _albumColorVectors = [];
     private volatile bool _isCleanedUp;
     private bool _canvasResourcesReleased;
+    private bool _lyricsSuppressed;
+    private bool _restoreLyricOnly;
+    private bool _lyricAvailabilityApplied;
+    private int _lyricPanelVersion;
+    private float _lyricFadeFrom = 1;
+    private float _lyricFadeTo = 1;
+    private long _lyricFadeStart;
+    private long _lyricActivityTimestamp = Stopwatch.GetTimestamp();
+    private int _lyricCanvasPausePending;
+    private DispatcherTimer? _idleOverlayTimer;
+    private Storyboard? _leftPanelShiftStoryboard;
+    private Storyboard? _lyricPreviewHintStoryboard;
     private bool _isManualChangeMode;
     private bool _isRealClick;
-    private SingleSongBase? _lastCoverSong;
+    private string? _lastSongTitle;
+    private CancellationTokenSource? _coverCancellation;
+    private Windows.UI.Composition.SpriteVisual? _dimBlur;
+    private Windows.UI.Composition.SpriteVisual? _dimTint;
     private int _lastHeight;
+    private int _lastRedesignHeight;
     private int _lastWidth;
     private bool _lyricHasBeenLoaded;
-    private readonly List<SongLyric> _lyricList = [];
+    private int _lyricApplyQueued;
     private bool _needsRedesign = true;
+    private bool _windowSizeSubscribed;
     private int _nowHeight;
     private int _nowWidth;
     private bool _positionChangedBySeeking;
     private ExpandedWindowMode _windowMode;
-    private Color? _albumMainColor;
-    private AppWindow? _expandedPlayerWindow;
 
     private double _lastChangedLyricWidth;
-    private DoubleAnimation _luminousColorsRotateAnimation = new();
 
     public ExpandedPlayer()
     {
@@ -154,8 +168,10 @@ public sealed partial class ExpandedPlayer : Page
         _lyricRenderSettings.SettingsChanged += OnLyricEffectSettingsChanged;
         _canvasState.LyricBox = _lyricBox;
         SyncCanvasState();
+        _canvasState.BackgroundType = EffectiveBackgroundType;
+        _canvasState.ShowSpectrum = _playbackSettings.ShowSpectrum;
+        _canvasState.ShowDebugOverlay = _uiSettings.ExpandedPlayerDebugMode;
         _isolationBackgroundLayer = new IsolationBackgroundLayer(_canvasState, _lyricSettings);
-        _likeAppleBackgroundLayer = new LikeAppleBackgroundLayer(_canvasState, _player);
         _spectrumLayer = new SpectrumLayer(_canvasState, _player);
         _lyricsLayer = new LyricsLayer(_canvasState);
         _debugOverlayLayer = new DebugOverlayLayer(_canvasState);
@@ -194,37 +210,71 @@ public sealed partial class ExpandedPlayer : Page
             OnDetachAction = weakEventListener => { _surfaceStore.PropertyChanged -= weakEventListener.OnEvent; }
         };
         _surfaceStore.PropertyChanged += _surfaceStoreChangedListener.OnEvent;
+        _escapeRequestedListener = new WeakEventListener<ExpandedPlayer, object?, HandledEventArgs>(this)
+        {
+            OnEventAction = static (instance, _, args) => instance.OnEscapeRequested(args),
+            OnDetachAction = weakEventListener => { _surfaceStore.EscapeRequested -= weakEventListener.OnEvent; }
+        };
+        _surfaceStore.EscapeRequested += _escapeRequestedListener.OnEvent;
         _seekRequestedListener = new WeakEventListener<ExpandedPlayer, object?, SeekRequestedEventArgs>(this)
         {
             OnEventAction = static (instance, _, _) => instance.HyPlayList_OnManualSeek(),
             OnDetachAction = weakEventListener => { _control.SeekRequested -= weakEventListener.OnEvent; }
         };
         _control.SeekRequested += _seekRequestedListener.OnEvent;
-        Window.Current.SizeChanged += Current_SizeChanged;
+        var wakeHandler = new PointerEventHandler((_, _) => WakeLyricCanvas());
+        LuminousBackground.AddHandler(PointerMovedEvent, wakeHandler, true);
+        LuminousBackground.AddHandler(PointerWheelChangedEvent, wakeHandler, true);
+        LuminousBackground.AddHandler(PointerPressedEvent, wakeHandler, true);
+        LuminousBackground.AddHandler(PointerReleasedEvent, wakeHandler, true);
+        LuminousBackground.AddHandler(PointerExitedEvent, wakeHandler, true);
         _lyricBox.Context.LineRollingEaseCalculator = new ElasticEaseRollingCalculator();
         _lyricBox.OnBeforeRender += LyricBox_OnBeforeRender;
+        _lyricBox.ScrollPreviewChanged += LyricBox_ScrollPreviewChanged;
+        _lyricBox.OnChanged += WakeLyricCanvas;
         _lyricBox.OnLyricLineClicked += LyricBoxOnOnRequestSeek;
         _lyricBox.Context.LyricWidthRatio = _lyricSettings.LyricRenderWidthRatio / 100f;
         _lyricBox.Context.LyricPaddingTopRatio = _lyricSettings.LyricPaddingTopRatio / 100f;
         _lyricBox.Context.CurrentLyricTime = 0;
         _lyricBox.Context.Debug = _lyricSettings.LyricRendererDebugMode;
-        _lyricBox.Context.Effects.CacheRenderTarget = _lyricSettings.LyricCacheRenderTarget;
         _lyricBox.Context.LineRollingEaseCalculator = _lyricSettings.LineRollingCalculator switch
         {
             RollingCalculator.SinRollingCalculator => new SinRollingCalculator(),
             RollingCalculator.LyricifyRollingCalculator => new LyricifyRollingCalculator(),
             RollingCalculator.SyncRollingCalculator => new SyncRollingCalculator(),
             RollingCalculator.CircleEaseRollingCalculator => new CircleEaseRollingCalculator(),
+            RollingCalculator.PerLineSpringRollingCalculator => new PerLineSpringRollingCalculator(),
             _ => new ElasticEaseRollingCalculator()
         };
         _lyricBox.Context.Effects.TransliterationScanning = _lyricSettings.LyricRenderTransliterationScanning;
         _lyricBox.Context.Effects.SimpleLineScanning = _lyricSettings.LyricRenderSimpleLineScanning;
         _lyricBox.Context.Effects.ScanStyle = _lyricSettings.LyricRenderScanStyle;
         _lyricBox.Context.PreferTypography.Font = _lyricSettings.LyricFontFamily;
-        _lyricBox.Context.LineSpacing = _lyricSettings.LyricLineSpacing;
+        _lyricBox.Context.LineSpacing = LyricLineSpacingRule.Resolve(_lyricSettings.LyricLineSpacing, (float)LyricShowSize);
+        _lyricSettingsChangedListener = new WeakEventListener<ExpandedPlayer, object?, PropertyChangedEventArgs>(this)
+        {
+            OnEventAction = static (instance, _, args) => instance.OnLyricSettingsPropertyChanged(args.PropertyName),
+            OnDetachAction = weakEventListener => { _lyricSettings.PropertyChanged -= weakEventListener.OnEvent; }
+        };
+        _lyricSettings.PropertyChanged += _lyricSettingsChangedListener.OnEvent;
+        _uiSettingsChangedListener = new WeakEventListener<ExpandedPlayer, object?, PropertyChangedEventArgs>(this)
+        {
+            OnEventAction = static (instance, _, args) => instance.OnUISettingsChanged(args.PropertyName),
+            OnDetachAction = weakEventListener => { _uiSettings.PropertyChanged -= weakEventListener.OnEvent; }
+        };
+        _uiSettings.PropertyChanged += _uiSettingsChangedListener.OnEvent;
+        _playbackSettingsChangedListener =
+            new WeakEventListener<ExpandedPlayer, object?, PropertyChangedEventArgs>(this)
+            {
+                OnEventAction = static (instance, _, _) => instance.SyncCanvasSettings(),
+                OnDetachAction = weakEventListener =>
+                {
+                    _playbackSettings.PropertyChanged -= weakEventListener.OnEvent;
+                }
+            };
+        _playbackSettings.PropertyChanged += _playbackSettingsChangedListener.OnEvent;
 
         _expandedCanvasHost.AddLayer(_isolationBackgroundLayer);
-        _expandedCanvasHost.AddLayer(_likeAppleBackgroundLayer);
         _expandedCanvasHost.AddLayer(_spectrumLayer);
         _expandedCanvasHost.AddLayer(_lyricsLayer);
         _expandedCanvasHost.AddLayer(_debugOverlayLayer);
@@ -234,6 +284,7 @@ public sealed partial class ExpandedPlayer : Page
             _state, _httpClient, _playCore, _notification,
             () => TextBlockSongTitle.Text);
     }
+
 
     // Services accessed via ViewModel; shortcuts for code-behind convenience
     private PlayCoreBase _playCore => ViewModel.PlayCore;
@@ -247,25 +298,33 @@ public sealed partial class ExpandedPlayer : Page
     public double LyricShowSize { get; set; }
     public double LyricWidth { get; set; }
 
-    public string NowPlaybackSpeed
+    public ExpandedPlayerViewModel ViewModel { get; }
+
+    private BackgroundType EffectiveBackgroundType => _uiSettings.ExpandedPlayerBackgroundType;
+
+    private void OnUISettingsChanged(string? propertyName)
     {
-        get => (string)GetValue(NowPlaybackSpeedProperty);
-        set => SetValue(NowPlaybackSpeedProperty, value);
+        var previousBackground = _canvasState.BackgroundType;
+        SyncCanvasSettings();
+        if (previousBackground != _canvasState.BackgroundType || propertyName == nameof(_uiSettings.ColorGeneratorType))
+            _taskRunner.Forget(RefreshAlbumCoverAsync(), "update lyric colors");
     }
 
-    public ExpandedPlayerViewModel ViewModel { get; }
+    private void SyncCanvasSettings()
+    {
+        if (_isCleanedUp) return;
+        _canvasState.BackgroundType = EffectiveBackgroundType;
+        _canvasState.ShowSpectrum = _playbackSettings.ShowSpectrum;
+        _canvasState.ShowDebugOverlay = _uiSettings.ExpandedPlayerDebugMode;
+        WakeLyricCanvas();
+    }
 
     private void SyncCanvasState()
     {
-        _canvasState.BackgroundType = _uiSettings.ExpandedPlayerBackgroundType;
         _canvasState.IsPlaying = _state.IsPlaying;
-        _canvasState.ShowSpectrum = _playbackSettings.ShowSpectrum;
-        _canvasState.ShowDebugOverlay = _uiSettings.ExpandedPlayerDebugMode;
-        _player.EnableFFTProcessing = _playbackSettings.EnableFFT ||
-            _playbackSettings.ShowSpectrum ||
-            _canvasState.BackgroundType == BackgroundType.LikeApple;
+        _canvasState.IsTransitioning = _state.IsTransitioning;
         _canvasState.WindowMode = _windowMode;
-        _canvasState.AlbumColorVectors = _albumColorVectors;
+        _canvasState.LyricOpacity = GetLyricOpacity();
     }
 
     private void OnPlaybackStatePropertyChanged(string? propertyName)
@@ -273,20 +332,41 @@ public sealed partial class ExpandedPlayer : Page
         switch (propertyName)
         {
             case nameof(PlaybackStateService.IsPlaying):
-                if (_state.IsPlaying) HyPlayList_OnPlay();
-                else HyPlayList_OnPause();
+                WakeLyricCanvas();
                 break;
             case nameof(PlaybackStateService.NowPlayingProviderItem):
             case nameof(PlaybackStateService.NowPlayingSnapshot):
+                _canvasState.TrackChangeTimestamp = Stopwatch.GetTimestamp();
+                WakeLyricCanvas();
                 OnSongChange();
                 break;
-            case nameof(PlaybackStateService.CoverStream):
-                RefreshAlbumCover(_state.NowPlayingProviderItem);
+            case nameof(PlaybackStateService.CoverUri):
+                WakeLyricCanvas();
+                _taskRunner.Forget(RefreshAlbumCoverAsync(), "refresh expanded player cover");
                 break;
             case nameof(PlaybackStateService.LyricInfo):
+            case nameof(PlaybackStateService.IsLyricPending):
+                WakeLyricCanvas();
                 HyPlayList_OnLyricLoaded();
                 break;
         }
+    }
+
+    private void OnLyricSettingsPropertyChanged(string? propertyName)
+    {
+        if (propertyName == nameof(LyricSettings.ImpressionistLABSpace))
+            _taskRunner.Forget(RefreshAlbumCoverAsync(), "update palette color space");
+        if (propertyName == nameof(LyricSettings.LyricLineSpacing)) ApplyLyricLineSpacing();
+        if (propertyName is nameof(LyricSettings.OptimizeLyric) or nameof(LyricSettings.InterludeBarSeconds))
+            LoadLyricsBox();
+        if (propertyName is nameof(LyricSettings.IsolationFullThrottle) or nameof(LyricSettings.IsolationFPS))
+            ConfigureFramePacing();
+    }
+
+    private void ApplyLyricLineSpacing()
+    {
+        _lyricBox.ChangeLineSpacing(
+            LyricLineSpacingRule.Resolve(_lyricSettings.LyricLineSpacing, (float)LyricShowSize));
     }
 
     private void OnSurfaceStorePropertyChanged(string? propertyName)
@@ -294,8 +374,12 @@ public sealed partial class ExpandedPlayer : Page
         switch (propertyName)
         {
             case nameof(PlaybackSurfaceStore.TransitionRequestId):
+                WakeLyricCanvas();
                 if (_surfaceStore.RequestedTransition == ExpandedPlayerTransition.Expand)
                     StartExpandAnimation();
+                break;
+            case nameof(PlaybackSurfaceStore.SurfaceMode):
+                WakeLyricCanvas();
                 break;
             case nameof(PlaybackSurfaceStore.ExpandedFrameOffsetY):
                 // MainPage observes the same store value and moves the frame. ExpandedPlayer keeps the gesture local state here.
@@ -305,6 +389,7 @@ public sealed partial class ExpandedPlayer : Page
 
     private void HyPlayList_OnManualSeek()
     {
+        WakeLyricCanvas();
         _positionChangedBySeeking = true;
     }
 
@@ -313,16 +398,13 @@ public sealed partial class ExpandedPlayer : Page
         if (line is ActionLyricLine actionLyricLine)
         {
             var action = actionLyricLine.ActionUri;
-            if (action.StartsWith("hyplayer://"))
+            if (!string.IsNullOrEmpty(action) && AppRoute.TryParseExternalResource(action, out var route))
             {
-                if (AppRoute.TryParseExternalResource(action[11..], out var route))
-                    _taskRunner.Forget(_navigator.NavigateAsync(route), "navigate from lyric action");
+                _taskRunner.Forget(_navigator.NavigateAsync(route), "navigate from lyric credit");
                 _surfaceCoordinator.Collapse();
             }
-            else
-            {
-                _taskRunner.Forget(Launcher.LaunchUriAsync(new Uri(action)).AsTask(), "launch lyric action uri");
-            }
+            else if (Uri.TryCreate(action, UriKind.Absolute, out var link) && link.Scheme == Uri.UriSchemeHttps)
+                _taskRunner.Forget(Launcher.LaunchUriAsync(link).AsTask(), "open lyric source");
         }
         else
         {
@@ -330,64 +412,47 @@ public sealed partial class ExpandedPlayer : Page
         }
     }
 
+    private readonly LyricClock _lyricClock = new();
+    private readonly LyricTrackGuard _lyricTrackGuard = new();
+    private SingleSongBase? _lyricEventSong;
+
     private void LyricBox_OnBeforeRender(LyricRenderView view)
     {
         view.Context.IsPlaying = _state.IsPlaying;
+        if (_lyricTrackGuard.Holds(_state.NowPlayingProviderItem, Stopwatch.GetTimestamp()))
+            return;
+
         var primaryAudioInputNode = _player.PrimaryAudioInputNode;
         if (primaryAudioInputNode == null)
-        {
-            view.Context.CurrentLyricTime = 0;
             return;
-        }
 
-        var positionMilliseconds = (long)primaryAudioInputNode.Position.TotalMilliseconds;
+        var seek = _positionChangedBySeeking;
+        var precisePosition = Math.Max(0, _lyricClock.NextPrecise(primaryAudioInputNode,
+            primaryAudioInputNode.Position.TotalMilliseconds, _player.GlobalPlaybackStatus == PlaybackStatus.Playing,
+            1, seek));
+        var positionMilliseconds = (long)precisePosition;
         if (positionMilliseconds < view.Context.CurrentLyricTime)
         {
-            view.Context.CurrentLyricTime = positionMilliseconds;
+            view.Context.PreciseLyricTime = precisePosition;
             _lyricBox.ReflowTime(0);
         }
         else
         {
-            view.Context.CurrentLyricTime = positionMilliseconds;
+            view.Context.PreciseLyricTime = precisePosition;
         }
 
-        view.Context.IsSeek = _positionChangedBySeeking;
+        view.Context.IsSeek = seek;
         _positionChangedBySeeking = false;
     }
 
     public void SingleViewModeToggle()
     {
         if (_windowMode == ExpandedWindowMode.Both) return;
+        if (_lyricsSuppressed && _windowMode == ExpandedWindowMode.CoverOnly) return;
         _windowMode = _windowMode == ExpandedWindowMode.LyricOnly
             ? ExpandedWindowMode.CoverOnly
             : ExpandedWindowMode.LyricOnly;
         ChangeWindowMode();
-    }
-
-    private void HyPlayList_OnPlay()
-    {
-        _ = this.RunOnUIThreadAsync(() =>
-        {
-            if (_uiSettings.AlbumRotate)
-                //网易云音乐圆形唱片
-                RotateAnimationSet.StartAsync();
-            if (_uiSettings.ExpandAlbumBreath) ImageAlbumAni.Begin();
-            if (_luminousColorsRotateStoryBoard.Children.Count > 0) _luminousColorsRotateStoryBoard.Resume();
-        });
-    }
-
-    private void HyPlayList_OnPause()
-    {
-        _ = this.RunOnUIThreadAsync(() =>
-        {
-            if (_uiSettings.AlbumRotate)
-                RotateAnimationSet.Stop();
-            if (_uiSettings.ExpandAlbumBreath) ImageAlbumAni.Pause();
-
-            if (_bpmAniStoryboard.Children.Count > 0) _bpmAniStoryboard.Pause();
-
-            if (_luminousColorsRotateStoryBoard.Children.Count > 0) _luminousColorsRotateStoryBoard.Pause();
-        });
     }
 
     private void HyPlayList_OnTimerTicked()
@@ -396,35 +461,99 @@ public sealed partial class ExpandedPlayer : Page
         if (_needsRedesign)
         {
             _needsRedesign = false;
+            WakeLyricCanvas();
             RunOnUIThread(Redesign);
         }
     }
 
+    private void WakeLyricCanvas()
+    {
+        Volatile.Write(ref _lyricActivityTimestamp, Stopwatch.GetTimestamp());
+        if (Dispatcher.HasThreadAccess)
+            ResumeLyricCanvas();
+        else
+            RunOnUIThread(ResumeLyricCanvas);
+    }
+
+    private void ResumeLyricCanvas()
+    {
+        if (LuminousBackground is not { Paused: true }) return;
+        LuminousBackground.Paused = false;
+        _canvasState.IsCanvasIdle = false;
+        _idleOverlayTimer?.Stop();
+    }
+
+    private void RefreshIdleOverlay()
+    {
+        if (!_isCleanedUp && _canvasState.ShowDebugOverlay && LuminousBackground is { Paused: true })
+            LuminousBackground.Invalidate();
+        else
+            _idleOverlayTimer?.Stop();
+    }
+
+    private bool IsLyricCanvasIdle()
+    {
+        if (_lifecycle.IsInBackground) return true;
+        return !_state.IsPlaying && _player.GlobalPlaybackStatus != PlaybackStatus.Playing &&
+               Stopwatch.GetElapsedTime(Volatile.Read(ref _lyricActivityTimestamp)).TotalMilliseconds >=
+               LyricCanvasIdlePauseMs;
+    }
+
+    private void TryPauseIdleLyricCanvas()
+    {
+        if (!IsLyricCanvasIdle() || !_lifecycle.IsInBackground && _expandedCanvasHost.NeedsFrames) return;
+        if (Interlocked.Exchange(ref _lyricCanvasPausePending, 1) == 1) return;
+        _ = Dispatcher.RunAsync(CoreDispatcherPriority.Low, () =>
+        {
+            _lyricCanvasPausePending = 0;
+            if (_isCleanedUp || LuminousBackground is null || !IsLyricCanvasIdle()) return;
+            _canvasState.IsCanvasIdle = true;
+            LuminousBackground.Paused = true;
+            if (!_canvasState.ShowDebugOverlay) return;
+            if (_idleOverlayTimer is null)
+            {
+                _idleOverlayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(IdleOverlayRefreshMs) };
+                _idleOverlayTimer.Tick += (_, _) => RefreshIdleOverlay();
+            }
+
+            _idleOverlayTimer.Start();
+        });
+    }
+
     private void HyPlayList_OnLyricLoaded()
     {
+        Volatile.Write(ref _lyricEventSong, _state.NowPlayingProviderItem);
+        if (Interlocked.Exchange(ref _lyricApplyQueued, 1) == 1) return;
         LoadLyricsBox();
         _needsRedesign = true;
     }
 
     private void Current_SizeChanged(object? sender, WindowSizeChangedEventArgs? e)
     {
+        WakeLyricCanvas();
         _nowWidth = e is null ? (int)Window.Current.Bounds.Width : (int)e.Size.Width;
         _nowHeight = e is null ? (int)Window.Current.Bounds.Height : (int)e.Size.Height;
+        if (_lastWidth == _nowWidth && _lastHeight == _nowHeight) return;
         if (_lastWidth != _nowWidth)
         {
             LyricWidth = CalculateLyricWidth();
             LyricShowSize = _uiSettings.LyricSize <= 0
                 ? Math.Max(_nowWidth / 40, 40)
                 : _uiSettings.LyricSize;
+        }
 
-            _lastWidth = _nowWidth;
-            _needsRedesign = true;
-        }
-        else if (_lastHeight != _nowHeight)
-        {
-            _lastHeight = _nowHeight;
-            _needsRedesign = true;
-        }
+        _lastWidth = _nowWidth;
+        _lastHeight = _nowHeight;
+        if (_isCleanedUp || !IsLoaded) return;
+        ApplyResponsiveWindowMode();
+        SyncLyricViewport();
+    }
+
+    private void RightPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_isCleanedUp || !IsLoaded) return;
+        WakeLyricCanvas();
+        SyncLyricViewport();
     }
 
     private double CalculateLyricWidth()
@@ -437,6 +566,7 @@ public sealed partial class ExpandedPlayer : Page
 
     private void ChangeWindowMode()
     {
+        WakeLyricCanvas();
         _isRealClick = false;
         _canvasState.WindowMode = _windowMode;
 
@@ -470,20 +600,204 @@ public sealed partial class ExpandedPlayer : Page
                 break;
         }
 
+        if (_windowMode != ExpandedWindowMode.CoverOnly) StartLyricFade(1);
         _needsRedesign = true;
         _isRealClick = true;
+    }
+
+    private float GetLyricOpacity()
+    {
+        var start = Volatile.Read(ref _lyricFadeStart);
+        if (start == 0) return _lyricFadeTo;
+        var progress = (float)Math.Clamp(
+            Stopwatch.GetElapsedTime(start).TotalMilliseconds / LyricFadeMilliseconds, 0, 1);
+        var eased = progress * progress * (3 - 2 * progress);
+        return _lyricFadeFrom + (_lyricFadeTo - _lyricFadeFrom) * eased;
+    }
+
+    private void StartLyricFade(float to, float? from = null)
+    {
+        var current = from ?? GetLyricOpacity();
+        if (Math.Abs(current - to) < 0.001f && Math.Abs(_lyricFadeTo - to) < 0.001f) return;
+        _lyricFadeFrom = current;
+        _lyricFadeTo = to;
+        Volatile.Write(ref _lyricFadeStart, Stopwatch.GetTimestamp());
+        WakeLyricCanvas();
+    }
+
+    private int CountEffectiveLyricLines()
+    {
+        var info = _state.LyricInfo;
+        if (info?.PureLyricInfo is HyALRCLyricInfo alrcLyricInfo)
+            return alrcLyricInfo.ALRC?.Lines?.Count(line =>
+                !string.IsNullOrWhiteSpace(line.RawText) ||
+                (line.Words?.Any(word => !string.IsNullOrWhiteSpace(word.Word)) ?? false)) ?? 0;
+        return info?.Lyrics?.Count(lyric => !string.IsNullOrWhiteSpace(lyric.LyricLine?.CurrentLyric)) ?? 0;
+    }
+
+    private void ApplyLyricAvailability()
+    {
+        var suppress = _lyricSettings.AutoHideLyricPanel &&
+                       CountEffectiveLyricLines() <= (int)_lyricSettings.AutoHideLyricPanelLines;
+        var animate = IsLoaded && _lyricAvailabilityApplied;
+        _lyricAvailabilityApplied = true;
+        if (suppress == _lyricsSuppressed) return;
+        _lyricsSuppressed = suppress;
+        var version = ++_lyricPanelVersion;
+        if (suppress)
+        {
+            // 仅歌词时没有可显示的歌词，先切到仅封面，歌词恢复后再切回
+            if (_windowMode == ExpandedWindowMode.LyricOnly)
+            {
+                _restoreLyricOnly = true;
+                _windowMode = ExpandedWindowMode.CoverOnly;
+                ChangeWindowMode();
+                return;
+            }
+
+            if (_windowMode != ExpandedWindowMode.Both) return;
+            if (!animate)
+            {
+                _windowMode = ExpandedWindowMode.CoverOnly;
+                ChangeWindowMode();
+                return;
+            }
+
+            _taskRunner.Forget(HideLyricPanelAsync(version), "hide lyric panel");
+            return;
+        }
+
+        var restoreLyricOnly = _restoreLyricOnly;
+        _restoreLyricOnly = false;
+        if (_windowMode != ExpandedWindowMode.CoverOnly || _isManualChangeMode ||
+            _nowWidth <= ResponsiveBreakpointWidth)
+        {
+            if (restoreLyricOnly && _windowMode == ExpandedWindowMode.CoverOnly)
+            {
+                _windowMode = ExpandedWindowMode.LyricOnly;
+                ChangeWindowMode();
+                return;
+            }
+
+            StartLyricFade(1);
+            return;
+        }
+
+        if (!animate)
+        {
+            _windowMode = ExpandedWindowMode.Both;
+            ChangeWindowMode();
+            return;
+        }
+
+        StartLyricFade(0, 0);
+        ShiftLeftPanel(() =>
+        {
+            _windowMode = ExpandedWindowMode.Both;
+            ChangeWindowMode();
+        });
+    }
+
+    private async Task HideLyricPanelAsync(int version)
+    {
+        StartLyricFade(0);
+        await Task.Delay(TimeSpan.FromMilliseconds(LyricFadeMilliseconds));
+        if (version != _lyricPanelVersion || _isCleanedUp || _windowMode != ExpandedWindowMode.Both) return;
+        ShiftLeftPanel(() =>
+        {
+            _windowMode = ExpandedWindowMode.CoverOnly;
+            ChangeWindowMode();
+        });
+    }
+
+    private void ShiftLeftPanel(Action changeLayout)
+    {
+        var before = GetAlbumBounds(PageContainer);
+        _leftPanelShiftStoryboard?.Stop();
+        _leftPanelShiftStoryboard = null;
+        changeLayout();
+        UpdateLayout();
+        var after = GetAlbumBounds(PageContainer);
+        if (before is not { } from || after is not { } to || to.Width <= 0 || to.Height <= 0) return;
+
+        var center = ImageAlbum.TransformToVisual(LeftPanel)
+            .TransformPoint(new Point(ImageAlbum.ActualWidth / 2, ImageAlbum.ActualHeight / 2));
+        LeftPanelTransform.CenterX = center.X;
+        LeftPanelTransform.CenterY = center.Y;
+        var scale = from.Width / to.Width;
+        var deltaX = from.X + from.Width / 2 - (to.X + to.Width / 2);
+        var deltaY = from.Y + from.Height / 2 - (to.Y + to.Height / 2);
+        if (Math.Abs(deltaX) < 0.5 && Math.Abs(deltaY) < 0.5 && Math.Abs(scale - 1) < 0.001) return;
+
+        var storyboard = new Storyboard();
+        AddShiftAnimation(storyboard, "TranslateX", deltaX, 0);
+        AddShiftAnimation(storyboard, "TranslateY", deltaY, 0);
+        AddShiftAnimation(storyboard, "ScaleX", scale, 1);
+        AddShiftAnimation(storyboard, "ScaleY", scale, 1);
+        _leftPanelShiftStoryboard = storyboard;
+        storyboard.Begin();
+    }
+
+    private void AddShiftAnimation(Storyboard storyboard, string property, double from, double to)
+    {
+        var animation = new DoubleAnimation
+        {
+            From = from,
+            To = to,
+            Duration = TimeSpan.FromMilliseconds(LeftPanelShiftMilliseconds),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
+        };
+        Storyboard.SetTarget(animation, LeftPanelTransform);
+        Storyboard.SetTargetProperty(animation, property);
+        storyboard.Children.Add(animation);
+    }
+
+    private Rect? GetAlbumBounds(UIElement relativeTo)
+    {
+        if (LeftPanel.Visibility != Visibility.Visible || ImageAlbum.ActualWidth <= 0 ||
+            ImageAlbum.ActualHeight <= 0) return null;
+        return ImageAlbum.TransformToVisual(relativeTo)
+            .TransformBounds(new Rect(0, 0, ImageAlbum.ActualWidth, ImageAlbum.ActualHeight));
+    }
+
+    private void CoverSlot_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ImageAlbum.Width = ImageAlbum.Height = Math.Max(0, Math.Min(e.NewSize.Width, e.NewSize.Height) - 40);
+    }
+
+    private void OnEscapeRequested(HandledEventArgs args)
+    {
+        if (args.Handled) return;
+        if (_lyricBox.IsScrollPreviewing)
+        {
+            _lyricBox.ResetScrolling();
+            args.Handled = true;
+            return;
+        }
+
     }
 
     private void Redesign()
     {
         // 这个函数里面放无法用XAML实现的页面布局方式
         BtnToggleFullScreen.IsChecked = ApplicationView.GetForCurrentView().IsFullScreenMode;
+        SyncLyricViewport();
+        ApplyResponsiveWindowMode();
+    }
 
-        if (Math.Abs(_lastChangedLyricWidth - LyricWidth) > 0.001f &&
-            Math.Abs(_canvasState.LyricRenderXOffset - RightPanel.ActualOffset.X) > 0.001f)
+    private void SyncLyricViewport()
+    {
+        if (LuminousBackground is null) return;
+        SyncCanvasRasterizationScale();
+        ApplyLyricLineSpacing();
+        var lyricOffset = RightPanel.ActualOffset;
+        if (Math.Abs(_lastChangedLyricWidth - LyricWidth) > 0.001f || _lastRedesignHeight != _nowHeight ||
+            Math.Abs(_canvasState.LyricRenderXOffset - lyricOffset.X) > 0.001f ||
+            Math.Abs(_canvasState.LyricRenderYOffset - lyricOffset.Y) > 0.001f)
         {
-            _canvasState.LyricRenderXOffset = RightPanel.ActualOffset.X;
-            _canvasState.LyricRenderYOffset = RightPanel.ActualOffset.Y;
+            _canvasState.LyricRenderXOffset = lyricOffset.X;
+            _canvasState.LyricRenderYOffset = lyricOffset.Y;
+            _lastRedesignHeight = _nowHeight;
             _lyricBox.Redesign((float)LyricWidth, _nowHeight, LuminousBackground.Dpi);
             _lyricBox.ChangeRenderFontSize((float)LyricShowSize,
                 _lyricSettings.TranslationSize > 0 ? _lyricSettings.TranslationSize : (float)LyricShowSize / 2,
@@ -493,58 +807,63 @@ public sealed partial class ExpandedPlayer : Page
                 _lyricSettings.SublineRomajiSize);
             _lastChangedLyricWidth = LyricWidth;
         }
+    }
 
+    private void SyncCanvasRasterizationScale()
+    {
+        if (_isCleanedUp || LuminousBackground is null) return;
+        _canvasState.RasterizationScale = LuminousBackground.Dpi / 96f;
+    }
+
+    private void ApplyResponsiveWindowMode()
+    {
         // 响应式布局: 窗口宽度 <= ResponsiveBreakpointWidth 时仅显示封面, > ResponsiveBreakpointWidth 时恢复双栏
-        if (!_isManualChangeMode)
+        if (_isManualChangeMode) return;
+        if (_nowWidth <= ResponsiveBreakpointWidth && _windowMode == ExpandedWindowMode.Both)
         {
-            if (_nowWidth <= ResponsiveBreakpointWidth && _windowMode == ExpandedWindowMode.Both)
-            {
-                _windowMode = ExpandedWindowMode.CoverOnly;
-                ChangeWindowMode();
-            }
-            else if (_nowWidth > ResponsiveBreakpointWidth && _windowMode != ExpandedWindowMode.Both)
-            {
-                _windowMode = ExpandedWindowMode.Both;
-                ChangeWindowMode();
-            }
+            _windowMode = ExpandedWindowMode.CoverOnly;
+            ChangeWindowMode();
         }
-    }
-
-    private void ImageAlbum_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        ImageRotateTransform.CenterX = e.NewSize.Width / 2;
-        ImageRotateTransform.CenterY = e.NewSize.Height / 2;
-    }
-
-    private void LuminousBackgroundContainer_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        BgScale.CenterX = e.NewSize.Width / 2;
-        BgScale.CenterY = e.NewSize.Height / 2;
+        else if (_nowWidth > ResponsiveBreakpointWidth && _windowMode != ExpandedWindowMode.Both &&
+                 !_lyricsSuppressed)
+        {
+            _windowMode = ExpandedWindowMode.Both;
+            ChangeWindowMode();
+        }
     }
 
     private void RunOnUIThread(Action action)
     {
-        _taskRunner.Forget(this.RunOnUIThreadAsync(action), "ExpandedPlayer UI update");
+        _taskRunner.Forget(this.RunOnUIThreadAsync(action));
     }
 
     public void LoadLyricsBox()
     {
+        Volatile.Write(ref _lyricEventSong, _state.NowPlayingProviderItem);
         _ = this.RunOnUIThreadAsync(() =>
         {
+            Volatile.Write(ref _lyricApplyQueued, 0);
             if (_isCleanedUp || _canvasResourcesReleased) return;
-            if (_state.LyricInfo.PureLyricInfo is not HyALRCLyricInfo alrcLyricInfo)
+            var lyricOwner = Volatile.Read(ref _lyricEventSong);
+            var pending = _state.IsLyricPending;
+            var lyricInfo = _state.LyricInfo;
+            var duration = _state.Duration > TimeSpan.Zero
+                ? _state.Duration.TotalMilliseconds
+                : _player.PrimaryAudioInputNode?.Duration.TotalMilliseconds ?? 0;
+            if (lyricInfo.PureLyricInfo is not HyALRCLyricInfo alrcLyricInfo)
                 _lyricBox.SetLyricLines(LrcConverter.Convert(
-                    Utils.ConvertToALRC(_state.LyricInfo.Lyrics,
-                        _player.PrimaryAudioInputNode?.Duration.TotalMilliseconds ?? 0),
-                    _state.LyricInfo.LyricMetadata,
-                    _state.LyricInfo.SongMetadata,
-                    _lyricSettings.OptimizeLyric));
+                    Utils.ConvertToALRC(lyricInfo.Lyrics, duration),
+                    lyricInfo.LyricMetadata,
+                    lyricInfo.SongMetadata,
+                    _lyricSettings.OptimizeLyric,
+                    _lyricSettings.GetInterludeBarThresholdMs()));
             else
                 _lyricBox.SetLyricLines(LrcConverter.Convert(
                     alrcLyricInfo.ALRC,
                     alrcLyricInfo.LyricMetadata,
                     alrcLyricInfo.SongMetadata,
-                    _lyricSettings.OptimizeLyric));
+                    _lyricSettings.OptimizeLyric,
+                    _lyricSettings.GetInterludeBarThresholdMs()));
             _lyricBox.ChangeAlignment(_uiSettings.LyricAlignment switch
             {
                 LyricAlignment.Center => TextAlignment.Center,
@@ -552,8 +871,10 @@ public sealed partial class ExpandedPlayer : Page
                 _ => TextAlignment.Left
             });
             _lyricBox.ReflowTime(0);
+            _lyricTrackGuard.Adopt(lyricOwner);
             if (_state.NowPlayingProviderItem == null) return;
             RefreshUIColor();
+            if (!pending) ApplyLyricAvailability();
             Redesign();
             _lyricHasBeenLoaded = true;
         });
@@ -561,8 +882,9 @@ public sealed partial class ExpandedPlayer : Page
 
     internal void OnEnteringForeground()
     {
+        WakeLyricCanvas();
         OnSongChange();
-        RefreshAlbumCover(_state.NowPlayingProviderItem);
+        _taskRunner.Forget(RefreshAlbumCoverAsync(), "refresh expanded player cover");
         if (!_lyricHasBeenLoaded) HyPlayList_OnLyricLoaded();
     }
 
@@ -571,8 +893,10 @@ public sealed partial class ExpandedPlayer : Page
         _ = this.RunOnUIThreadAsync(() =>
         {
             ViewModel.SyncFromState();
-            if (_player.PrimaryPlaybackSource != null)
-                NowPlaybackSpeed = "x" + _player.GetPlaybackSourceSpeed(_player.PrimaryPlaybackSource);
+            var title = ViewModel.SongName;
+            var titleChanged = _lastSongTitle is not null && _lastSongTitle != title;
+            _lastSongTitle = title;
+            if (titleChanged && _uiSettings.ExpandAnimation && !_isCleanedUp) FadeInSongInfo();
         });
     }
 
@@ -603,7 +927,7 @@ public sealed partial class ExpandedPlayer : Page
         try
         {
             //anim3?.TryStart(TextBlockSinger);
-            anim1?.TryStart(TextBlockSongTitle);
+            anim1?.TryStart(SongTitleScrollView);
             anim2?.TryStart(ImageAlbum);
         }
         catch (Exception ex)
@@ -615,7 +939,7 @@ public sealed partial class ExpandedPlayer : Page
     internal ConnectedAnimationBatch PrepareCollapseAnimations(PlayBar destination)
     {
         var batch = new ConnectedAnimationBatch();
-        batch.Prepare("SongTitle", TextBlockSongTitle, destination.GetCollapseAnimationTarget("SongTitle"));
+        batch.Prepare("SongTitle", SongTitleScrollView, destination.GetCollapseAnimationTarget("SongTitle"));
         batch.Prepare("SongImg", ImageAlbum, destination.GetCollapseAnimationTarget("SongImg"));
         batch.Prepare("SongArtist", SingerHyperlinkBtn, destination.GetCollapseAnimationTarget("SongArtist"));
         batch.Prepare("SongAlbum", AlbumHyperlinkBtn, destination.GetCollapseAnimationTarget("SongAlbum"));
@@ -628,17 +952,8 @@ public sealed partial class ExpandedPlayer : Page
             _lyricBox.LyricView_OnPointerWheelChanged(sender, e);
     }
 
-    private void ToggleButtonTranslation_OnClick(object sender, RoutedEventArgs e)
-    {
-        _lyricBox?.EnableTranslation = ToggleButtonTranslation.IsChecked == true;
-    }
-
-    private void ToggleButtonSound_OnClick(object sender, RoutedEventArgs e)
-    {
-        _lyricBox?.EnableTransliteration = ToggleButtonSound.IsChecked;
-    }
-
-    private void AlbumHyperlinkBtn_OnTapped(object sender, RoutedEventArgs e)
+    [RelayCommand]
+    private void OpenAlbum()
     {
         try
         {
@@ -656,7 +971,8 @@ public sealed partial class ExpandedPlayer : Page
         }
     }
 
-    private async void TextBlockSinger_OnTapped(object sender, RoutedEventArgs tappedRoutedEventArgs)
+    [RelayCommand]
+    private async Task OpenArtistAsync()
     {
         try
         {
@@ -681,7 +997,8 @@ public sealed partial class ExpandedPlayer : Page
     }
 
 
-    private async void SaveAlbumImage_Click(object sender, RoutedEventArgs e)
+    [RelayCommand]
+    private async Task SaveAlbumImageAsync()
     {
         if (_shareSave != null)
             await _shareSave.SaveAlbumImageAsync();
@@ -691,6 +1008,8 @@ public sealed partial class ExpandedPlayer : Page
     {
         if (!_isRealClick) return;
         _isManualChangeMode = true;
+        _restoreLyricOnly = false;
+        _lyricPanelVersion++;
         if (BtnToggleAlbum.IsChecked && BtnToggleLyric.IsChecked)
             _windowMode = ExpandedWindowMode.Both;
         else if (BtnToggleAlbum.IsChecked)
@@ -713,7 +1032,8 @@ public sealed partial class ExpandedPlayer : Page
         }
     }
 
-    private void CopySongName_Click(object sender, RoutedEventArgs e)
+    [RelayCommand]
+    private void CopySongName()
     {
         _shareSave?.CopySongName();
     }
@@ -721,6 +1041,137 @@ public sealed partial class ExpandedPlayer : Page
     private void LyricBoxContainer_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
         //_lyricBox.ContextFlyout.ShowAt(_lyricBox);
+        if (!_lyricBox.IsScrollPreviewing) return;
+        _lyricBox.ResetScrolling();
+        e.Handled = true;
+    }
+
+    private void LyricBox_ScrollPreviewChanged()
+    {
+        _ = this.RunOnUIThreadAsync(() =>
+        {
+            if (_isCleanedUp) return;
+            ShowLyricPreviewHint(_lyricBox.IsScrollPreviewing);
+        });
+    }
+
+    private void ShowLyricPreviewHint(bool show)
+    {
+        _lyricPreviewHintStoryboard?.Pause();
+        var duration = TimeSpan.FromMilliseconds(show ? 320 : 240);
+        EasingFunctionBase easing = new CircleEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseIn };
+        var opacity = new DoubleAnimation { To = show ? 1 : 0, Duration = duration, EasingFunction = easing };
+        var offset = new DoubleAnimation { To = show ? 0 : -8, Duration = duration, EasingFunction = easing };
+        Storyboard.SetTarget(opacity, LyricPreviewHint);
+        Storyboard.SetTargetProperty(opacity, "Opacity");
+        Storyboard.SetTarget(offset, LyricPreviewHintOffset);
+        Storyboard.SetTargetProperty(offset, "Y");
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(opacity);
+        storyboard.Children.Add(offset);
+        _lyricPreviewHintStoryboard = storyboard;
+        storyboard.Begin();
+    }
+
+    private CancellationTokenSource? _lyricSourceCts;
+
+    private IEnumerable<(Microsoft.UI.Xaml.Controls.RadioMenuFlyoutItem Item, LyricSourceKind Kind)> LyricSourceItems()
+    {
+        yield return (LyricSourceOwn, LyricSourceKind.Own);
+        yield return (LyricSourceAmll, LyricSourceKind.Amll);
+    }
+
+    private static string LyricSourceName(LyricSourceKind kind, SingleSongBase song)
+    {
+        return kind switch
+        {
+            LyricSourceKind.Own => "网易云",
+            LyricSourceKind.Amll => "AMLL TTML Database",
+            _ => "自动"
+        };
+    }
+
+    private async void MoreFlyout_Opening(object sender, object e)
+    {
+        _lyricSourceCts?.Cancel();
+        _lyricSourceCts?.Dispose();
+        _lyricSourceCts = null;
+        var song = _state.NowPlayingProviderItem;
+        ReloadLyricsItem.IsEnabled = song is not null;
+        if (song is null)
+        {
+            LyricSourceMenu.IsEnabled = false;
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _lyricSourceCts = cts;
+        LyricSourceMenu.IsEnabled = true;
+        var checks = new List<Task>();
+        foreach (var (item, kind) in LyricSourceItems())
+        {
+            item.IsChecked = _lyricService.CurrentLyricSource == kind;
+            item.Visibility = Visibility.Collapsed;
+            item.IsEnabled = false;
+            item.Text = $"{LyricSourceName(kind, song)}（检查中…）";
+            checks.Add(UpdateLyricSourceItemAsync(item, kind, song, cts.Token));
+        }
+
+        await Task.WhenAll(checks);
+    }
+
+    [RelayCommand]
+    private void ReloadLyrics()
+    {
+        if (_isCleanedUp || _state.NowPlayingProviderItem is not { } song) return;
+        _lyricSourceCts?.Cancel();
+        _taskRunner.Forget(_lyricService.ReloadLyricsAsync(song));
+    }
+
+    private async Task UpdateLyricSourceItemAsync(Microsoft.UI.Xaml.Controls.RadioMenuFlyoutItem item,
+        LyricSourceKind kind, SingleSongBase song, CancellationToken ct)
+    {
+        LyricSourceOption option;
+        try
+        {
+            option = await _lyricService.CheckLyricSourceAsync(song, kind, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Lyric source check failed: {ex.Message}");
+            option = new LyricSourceOption(kind, LyricSourceState.Unavailable, false);
+        }
+
+        if (ct.IsCancellationRequested || !ReferenceEquals(song, _state.NowPlayingProviderItem)) return;
+        item.IsEnabled = option.State == LyricSourceState.Available;
+        item.Visibility = item.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        item.Text = LyricSourceName(kind, song) + option switch
+        {
+            { State: LyricSourceState.Available, WordLevel: true } => "（逐字）",
+            { State: LyricSourceState.Available } => "（逐行）",
+            _ => "（无歌词）"
+        };
+    }
+
+    [RelayCommand]
+    private async Task SelectLyricSourceAsync(string tag)
+    {
+        if (!Enum.TryParse<LyricSourceKind>(tag, out var kind) ||
+            _state.NowPlayingProviderItem is not { } song)
+            return;
+        try
+        {
+            await _lyricService.SelectLyricSourceAsync(song, kind);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Lyric source switch failed: {ex.Message}");
+        }
     }
 
     private async void BtnLoadLocalLyric(object sender, RoutedEventArgs e)
@@ -739,7 +1190,8 @@ public sealed partial class ExpandedPlayer : Page
             if (lyricInfo?.PureLyricInfo is HyALRCLyricInfo alrcLyricInfo)
                 _lyricBox.SetLyricLines(LrcConverter.Convert(
                     alrcLyricInfo.ALRC,
-                    optimizeLyric: _lyricSettings.OptimizeLyric));
+                    optimizeLyric: _lyricSettings.OptimizeLyric,
+                    interludeThresholdMs: _lyricSettings.GetInterludeBarThresholdMs()));
             else
                 LoadLyricsBox();
         }
@@ -759,144 +1211,68 @@ public sealed partial class ExpandedPlayer : Page
         }
     }
 
-    private async Task<bool> IsBrightAsync(IRandomAccessStream stream)
+    private async Task<CoverColors?> ExtractCoverColorsAsync(Uri uri, CancellationToken token)
     {
-        _lastCoverSong = _state.NowPlayingProviderItem;
-        var finalResult = false; //在不手动指定背景类型为2至5时需要执行颜色采样
-        var resultGenerated = false; //标志返回颜色已经生成
-        if (_uiSettings.LyricColor != LyricColor.Auto && _uiSettings.LyricColor != LyricColor.FollowCover)
-        {
-            finalResult = _uiSettings.LyricColor == LyricColor.Black;
-            resultGenerated = true;
-        }
-
-        if (_state.NowPlayingProviderItem == null) return false;
+        var backgroundType = EffectiveBackgroundType;
+        var generatorType = _uiSettings.ColorGeneratorType;
+        var useLab = _lyricSettings.ImpressionistLABSpace;
+        var usesPalette = backgroundType == BackgroundType.Isolation;
         try
         {
-            var theme = await ColorHelper.ExtractThemeColorFromStream(stream, _uiSettings.ColorGeneratorType);
-            _albumMainColor = theme;
-            stream.Seek(0);
-            if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.Animated ||
-                _uiSettings.ExpandedPlayerBackgroundType == BackgroundType.Isolation ||
-                _uiSettings.ExpandedPlayerBackgroundType == BackgroundType.LikeApple)
+            var (mainColor, palette) = await Task.Run(() =>
+                ColorHelper.ExtractCoverAsync(uri, generatorType, usesPalette, useLab, token), token);
+            var theme = mainColor;
+            if (palette is { Count: > 0 })
             {
-                var palette = await ColorHelper.ExtractPaletteFromStream(stream, _uiSettings.ColorGeneratorType);
-                if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.Animated)
-                {
-                    _albumColors =
-                    [
-                        .. palette.Select(quantizedColor => Color.FromArgb(255, (byte)quantizedColor.X,
-                            (byte)quantizedColor.Y, (byte)quantizedColor.Z))
-                    ];
-                }
-                else if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.Isolation)
-                {
-                    _albumColorVectors = [.. palette.Select(t => t / 255)];
-                    _canvasState.AlbumColorVectors = _albumColorVectors;
-                }
                 var themeVector = Vector3.Zero;
                 foreach (var item in palette) themeVector += item;
                 themeVector /= palette.Count;
                 theme = Color.FromArgb(255, (byte)themeVector.X, (byte)themeVector.Y, (byte)themeVector.Z);
             }
 
-            if (_uiSettings.ExpandedPlayerBackgroundType is BackgroundType.CoverTheme)
-                PageContainer.Background =
-                    new SolidColorBrush(_albumMainColor!.Value);
-            if (!resultGenerated)
-            {
-                finalResult = !new Vector3(theme.R, theme.G, theme.B).RGBVectorLStarIsDark();
-                resultGenerated = true;
-            }
+            var isBright = !new Vector3(theme.R, theme.G, theme.B).RGBVectorLStarIsDark();
+            return new CoverColors(theme, palette, isBright,
+                (0.2126 * theme.R + 0.7152 * theme.G + 0.0722 * theme.B) / 255);
         }
         catch
         {
-            if (!resultGenerated)
-            {
-                finalResult = false; //如果颜色生成失败（例如解码失败），默认使用黑色字体
-                resultGenerated = true;
-            }
+            return null;
         }
-
-        return finalResult;
     }
 
-    private void BtnSpeedMinusClick(object sender, RoutedEventArgs e)
+    private void ApplyCoverColors(CoverColors colors)
     {
-        var playbackSource = _player.PrimaryPlaybackSource;
-        if (playbackSource == null) return;
-        var currentSpeed = _player.GetPlaybackSourceSpeed(playbackSource);
-        var newSpeed = Math.Max(0.5, currentSpeed - 0.1);
-        _player.SetPlaybackSourceSpeed(newSpeed, playbackSource);
-        NowPlaybackSpeed = "x" + newSpeed;
-    }
-
-    private void BtnSpeedPlusClick(object sender, RoutedEventArgs e)
-    {
-        var playbackSource = _player.PrimaryPlaybackSource;
-        if (playbackSource == null) return;
-        var currentSpeed = _player.GetPlaybackSourceSpeed(playbackSource);
-        var newSpeed = Math.Min(2.0, currentSpeed + 0.1);
-        _player.SetPlaybackSourceSpeed(newSpeed, playbackSource);
-        NowPlaybackSpeed = "x" + newSpeed;
-    }
-
-    private void TbNowSpeed_OnTapped(object sender, RoutedEventArgs routedEventArgs)
-    {
-        var playbackSource = _player.PrimaryPlaybackSource;
-        if (playbackSource == null) return;
-        _player.SetPlaybackSourceSpeed(1, playbackSource);
-        NowPlaybackSpeed = "x1";
-    }
-
-    private void BtnCopyLyricClicked(object sender, RoutedEventArgs e)
-    {
-        _shareSave?.ShowLyricShareDialog();
-    }
-
-    private async void BtnToggleTinyModeClick(object sender, RoutedEventArgs e)
-    {
-        if (_expandedPlayerWindow is null) //判断窗口状态
+        var backgroundType = EffectiveBackgroundType;
+        if (backgroundType == BackgroundType.Isolation)
+            PageContainer.Background = new SolidColorBrush(colors.Theme);
+        AnimateBrightDimmer(colors.IsBright, colors.Luminance);
+        ApplyPlaybackTheme(ExpandedPlayerThemeFactory.Create(false));
+        RefreshUIColor();
+        if (backgroundType == BackgroundType.Isolation && colors.Palette is { Count: > 0 } palette)
         {
-            _expandedPlayerWindow = await AppWindow.TryCreateAsync();
-            _expandedPlayerWindow.Closed += ExpandedPlayerClosed;
-        }
-
-        if (BtnToggleTinyMode.IsChecked)
-        {
-            Frame expandedPlayerWindowContentFrame = new();
-            expandedPlayerWindowContentFrame.Navigate(typeof(CompactPlayerPage), _expandedPlayerWindow);
-            ElementCompositionPreview.SetAppWindowContent(_expandedPlayerWindow, expandedPlayerWindowContentFrame);
-
-
-            _expandedPlayerWindow.TitleBar.ExtendsContentIntoTitleBar = true;
-            _expandedPlayerWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-            _expandedPlayerWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
-
-            _expandedPlayerWindow.Presenter.RequestPresentation(AppWindowPresentationKind.CompactOverlay);
-            await _expandedPlayerWindow.TryShowAsync();
-            _expandedPlayerWindow.Presenter.RequestPresentation(AppWindowPresentationKind.CompactOverlay); //防止进入失败
-        }
-        else
-        {
-            await _expandedPlayerWindow.CloseAsync();
+            _canvasState.AlbumColorVectors = palette.Select(t => t / 255).ToArray();
+            _isolationBackgroundLayer.ApplyShaderProperties();
         }
     }
 
-    private void ExpandedPlayerClosed(AppWindow sender, AppWindowClosedEventArgs args)
-    {
-        BtnToggleTinyMode.IsChecked = false;
-        _expandedPlayerWindow?.Closed -= ExpandedPlayerClosed;
-    }
+    private sealed record CoverColors(
+        Color Theme,
+        List<Vector3>? Palette,
+        bool IsBright,
+        double Luminance);
 
     internal void RestoreTitleBar() => Window.Current.SetTitleBar(AppTitleBar);
 
     private void Page_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_uiSettings.AlbumRound) ImageAlbum.CornerRadius = new CornerRadius(300);
-        ImageAlbum.BorderThickness = new Thickness(_uiSettings.AlbumBorderLength);
         RestoreTitleBar();
         _lifecycle.IsInBackground = false;
+        if (!_isCleanedUp && !_windowSizeSubscribed)
+        {
+            _windowSizeSubscribed = true;
+            Window.Current.SizeChanged += Current_SizeChanged;
+        }
+
         Current_SizeChanged(null, null);
         Redesign();
         try
@@ -904,7 +1280,7 @@ public sealed partial class ExpandedPlayer : Page
             ViewModel.SyncFromState();
             if (_state.NowPlayingProviderItem != null)
                 OnSongChange();
-            RefreshAlbumCover(_state.NowPlayingProviderItem);
+            _taskRunner.Forget(RefreshAlbumCoverAsync(), "refresh expanded player cover");
             ChangeWindowMode();
             _needsRedesign = true;
         }
@@ -912,223 +1288,113 @@ public sealed partial class ExpandedPlayer : Page
         {
         }
 
-        if (_uiSettings.ExpandedPlayerBackgroundType == 0 && !_uiSettings.ExpandedUseAcrylic)
-            AcrylicCover.Fill = new BackdropBlurBrush { Amount = 50.0 };
-        if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.Animated)
-        {
-            AcrylicCover.Fill = new BackdropBlurBrush { Amount = 250 }; // TintAmountChange
-            _luminousColorsRotateAnimation = BgRotate.CreateDoubleAnimation(
-                "Angle",
-                360,
-                0,
-                TimeSpan.Zero,
-                TimeSpan.FromSeconds(12),
-                repeatBehavior: RepeatBehavior.Forever,
-                autoReverse: false);
-            _luminousColorsRotateStoryBoard.Children.Add(_luminousColorsRotateAnimation);
-            _luminousColorsRotateStoryBoard.Begin();
-        }
-
-        if (_player.PrimaryPlaybackSource != null)
-            NowPlaybackSpeed = "x" + _player.GetPlaybackSourceSpeed(_player.PrimaryPlaybackSource);
-        switch (_uiSettings.ExpandedPlayerBackgroundType)
-        {
-            case BackgroundType.CoverBlur: // Default
-            case BackgroundType.CoverTheme: // According to Album
-                break;
-            case BackgroundType.Animated:
-                BlackCover.Opacity = 1;
-                break;
-            case BackgroundType.Isolation:
-            case BackgroundType.LikeApple:
-                BlackCover.Visibility = Visibility.Collapsed;
-                AcrylicCover.Visibility = Visibility.Collapsed;
-                break;
-        }
-
-        if (_uiSettings.AlbumRotate)
-            //网易云音乐圆形唱片
-            if (_state.IsPlaying)
-                _ = RotateAnimationSet.StartAsync();
-        if (_uiSettings.ExpandAlbumBreath) ImageAlbumAni.Begin();
-
-
-        if (_bpmAniStoryboard.Children.Count > 0) _bpmAniStoryboard.Resume();
-
-        if (_luminousColorsRotateStoryBoard.Children.Count > 0) _luminousColorsRotateStoryBoard.Resume();
-
         LoadLyricsBox();
     }
 
-    private void ImageAlbum_OnManipulationDelta(object sender, ManipulationDeltaRoutedEventArgs e)
+    public async Task RefreshAlbumCoverAsync()
     {
-        if (e.PointerDeviceType == PointerDeviceType.Mouse || !_uiSettings.EnableTouchGestureAction) return;
-        double manipulationDeltaRotateValue;
-        switch (_uiSettings.GestureMode)
+        if (!Dispatcher.HasThreadAccess)
         {
-            case GestureMode.RealDJ:
-                if (!_uiSettings.AlbumRound) return;
-                manipulationDeltaRotateValue = e.Delta.Rotation;
-                if (manipulationDeltaRotateValue == 0) manipulationDeltaRotateValue = e.Delta.Translation.Y;
-                ImageRotateTransform.Angle += manipulationDeltaRotateValue;
-                _ = _control.SeekAsync(_player.PrimaryAudioInputNode.Position.Add(
-                    TimeSpan.FromMilliseconds((int)manipulationDeltaRotateValue) * 100));
-                break;
-            case GestureMode.DJ:
-                if (!_uiSettings.AlbumRound) return;
-                manipulationDeltaRotateValue = e.Delta.Rotation;
-                if (manipulationDeltaRotateValue == 0) manipulationDeltaRotateValue = e.Delta.Translation.Y;
-                ImageRotateTransform.Angle += manipulationDeltaRotateValue;
-                return;
-            case GestureMode.Shift:
-                ImagePositionOffset.Y = e.Cumulative.Translation.Y / 10;
-                ImagePositionOffset.X = e.Cumulative.Translation.X / 10;
-                break;
-            case GestureMode.Basic when Math.Abs(e.Cumulative.Translation.Y) > Math.Abs(e.Cumulative.Translation.X):
-            {
-                // 竖直方向滑动
-                if (e.Cumulative.Translation.Y >= 0)
-                    _surfaceCoordinator.UpdateExpandedFrameOffset(e.Cumulative.Translation.Y);
-                else
-                    ImagePositionOffset.Y = e.Cumulative.Translation.Y / 10;
+            await this.RunOnUIThreadAsync(RefreshAlbumCoverAsync);
+            return;
+        }
+        if (_isCleanedUp || _canvasResourcesReleased || _lifecycle.IsInBackground) return;
+        _coverCancellation?.Cancel();
+        _coverCancellation?.Dispose();
+        _coverCancellation = new CancellationTokenSource();
+        var token = _coverCancellation.Token;
+        var uri = _state.CoverUri;
+        if (EffectiveBackgroundType == BackgroundType.CoverBlur) PageContainer.Background = null;
+        if (uri is null) return;
 
-                if (e.Cumulative.Translation.Y > 200)
-                {
-                    e.Complete();
-                    _surfaceCoordinator.Collapse();
-                }
+        var colors = await ExtractCoverColorsAsync(uri, token);
+        if (token.IsCancellationRequested || uri != _state.CoverUri || colors is null) return;
+        ApplyCoverColors(colors);
+        WakeLyricCanvas();
+    }
 
-                break;
-            }
-            case GestureMode.Basic:
-            {
-                ImagePositionOffset.X = e.Cumulative.Translation.X / 10;
-                if (e.Cumulative.Translation.X > 400 || e.Cumulative.Translation.X < -400) e.Complete();
+    private void AnimateBrightDimmer(bool dim, double luminance)
+    {
+        var amount = dim
+            ? (float)Math.Clamp((luminance - 0.35) / 0.65 * 0.45, 0.08, MaxBackgroundDim)
+            : 0f;
+        if (EffectiveBackgroundType == BackgroundType.Isolation)
+        {
+            _isolationBackgroundLayer.SetBrightDim(dim, amount);
+            dim = false;
+            amount = 0;
+        }
 
-                break;
-            }
+        if (!dim && _dimTint is null) return;
+        EnsureBackgroundDimmer();
+        var compositor = _dimTint!.Compositor;
+        var ease = compositor.CreateCubicBezierEasingFunction(new Vector2(0.25f, 0.1f), new Vector2(0.25f, 1f));
+        StartDimmerFade(_dimBlur!, dim ? 1f : 0f, ease);
+        StartDimmerFade(_dimTint, amount, ease);
+    }
+
+    private static void StartDimmerFade(
+        Windows.UI.Composition.SpriteVisual visual,
+        float target,
+        Windows.UI.Composition.CompositionEasingFunction ease)
+    {
+        var fade = visual.Compositor.CreateScalarKeyFrameAnimation();
+        fade.InsertKeyFrame(1f, target, ease);
+        fade.Duration = TimeSpan.FromMilliseconds(900);
+        visual.StartAnimation("Opacity", fade);
+    }
+
+    private void EnsureBackgroundDimmer()
+    {
+        if (_dimBlur is not null) return;
+        var compositor = ElementCompositionPreview.GetElementVisual(BrightDimmer).Compositor;
+        var blur = new Microsoft.Graphics.Canvas.Effects.GaussianBlurEffect
+        {
+            Name = "Blur",
+            BlurAmount = 16,
+            BorderMode = Microsoft.Graphics.Canvas.Effects.EffectBorderMode.Hard,
+            Source = new Windows.UI.Composition.CompositionEffectSourceParameter("backdrop")
+        };
+        var blurBrush = compositor.CreateEffectFactory(blur).CreateBrush();
+        blurBrush.SetSourceParameter("backdrop", compositor.CreateBackdropBrush());
+        _dimBlur = compositor.CreateSpriteVisual();
+        _dimBlur.Brush = blurBrush;
+        _dimBlur.RelativeSizeAdjustment = Vector2.One;
+        _dimBlur.Opacity = 0;
+        _dimTint = compositor.CreateSpriteVisual();
+        _dimTint.Brush = compositor.CreateColorBrush(Colors.Black);
+        _dimTint.RelativeSizeAdjustment = Vector2.One;
+        _dimTint.Opacity = 0;
+        var root = compositor.CreateContainerVisual();
+        root.RelativeSizeAdjustment = Vector2.One;
+        root.Children.InsertAtTop(_dimBlur);
+        root.Children.InsertAtTop(_dimTint);
+        ElementCompositionPreview.SetElementChildVisual(BrightDimmer, root);
+    }
+
+    private void FadeInSongInfo()
+    {
+        foreach (var element in (UIElement[])[TextBlockSongTitle, SingerHyperlinkBtn, AlbumHyperlinkBtn])
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            var compositor = visual.Compositor;
+            var fadeIn = compositor.CreateScalarKeyFrameAnimation();
+            fadeIn.InsertKeyFrame(0f, 0f);
+            fadeIn.InsertKeyFrame(1f, 1f,
+                compositor.CreateCubicBezierEasingFunction(new Vector2(0f, 0f), new Vector2(0.2f, 1f)));
+            fadeIn.Duration = TimeSpan.FromMilliseconds(480);
+            visual.StartAnimation("Opacity", fadeIn);
         }
     }
-
-    private async void ImageAlbum_OnManipulationCompleted(object sender, ManipulationCompletedRoutedEventArgs e)
-    {
-        _surfaceCoordinator.ResetExpandedFrameOffset();
-        if (_uiSettings.GestureMode == 0)
-            if (Math.Abs(e.Cumulative.Translation.Y) < Math.Abs(e.Cumulative.Translation.X))
-            {
-                // 切换上下曲
-                if (e.Cumulative.Translation.X > 150)
-                {
-                    var ani1 = ImagePositionOffset.CreateDoubleAnimation("X", 1000, 0, null,
-                        TimeSpan.FromMilliseconds(100));
-                    var ani2 = ImagePositionOffset.CreateDoubleAnimation("X", 0, -ImageAlbum.ActualWidth - 50, null,
-                        TimeSpan.FromMilliseconds(100));
-                    var sb1 = new Storyboard();
-                    var sb2 = new Storyboard();
-                    sb1.Children.Add(ani1);
-                    sb2.Children.Add(ani2);
-                    await sb1.BeginAsync();
-                    sb2.Begin();
-                    _ = _control.MovePreviousAndPlayAsync();
-                    return;
-                }
-
-                if (e.Cumulative.Translation.X < -150)
-                {
-                    var ani1 = ImagePositionOffset.CreateDoubleAnimation("X", -1000, 0, null,
-                        TimeSpan.FromMilliseconds(100));
-                    var ani2 = ImagePositionOffset.CreateDoubleAnimation("X", 0, ImageAlbum.ActualWidth + 50, null,
-                        TimeSpan.FromMilliseconds(100));
-                    var sb1 = new Storyboard();
-                    var sb2 = new Storyboard();
-                    sb1.Children.Add(ani1);
-                    sb2.Children.Add(ani2);
-                    await sb1.BeginAsync();
-                    sb2.Begin();
-                    _ = _control.MoveNextAndPlayAsync(true);
-                    return;
-                }
-            }
-
-        ImageResetPositionAni.Begin();
-    }
-
-    public async void RefreshAlbumCover(SingleSongBase? playItem)
-    {
-        if (_isCleanedUp || _canvasResourcesReleased || _state.CoverStream == null || _lifecycle.IsInBackground) return;
-        using var stream = _state.CoverStream.CloneStream();
-        var isBright = await IsBrightAsync(stream);
-        _ = this.RunOnUIThreadAsync(async () =>
-        {
-            if (_isCleanedUp || _canvasResourcesReleased) return;
-            if (!_uiSettings.NoImage)
-                try
-                {
-                    if (!ReferenceEquals(playItem, _state.NowPlayingProviderItem) ||
-                        !ReferenceEquals(playItem, _lastCoverSong)) return;
-                    using var cover = _state.CoverStream.CloneStream();
-                    var bitmap = new BitmapImage();
-                    await bitmap.SetSourceAsync(cover);
-                    if (_isCleanedUp || _canvasResourcesReleased) return;
-                    ViewModel.Cover = bitmap;
-                    if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.CoverBlur &&
-                        Background is not ImageBrush)
-                    {
-                        var brush = new ImageBrush
-                            { Stretch = Stretch.UniformToFill };
-                        Background = brush;
-                    }
-
-                    if (Background is ImageBrush imageBrush) imageBrush.ImageSource = bitmap;
-
-                    if (!ReferenceEquals(playItem, _state.NowPlayingProviderItem) ||
-                        !ReferenceEquals(playItem, _lastCoverSong)) return;
-                    if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.Animated && isBright)
-                        BlackCover.Fill = new SolidColorBrush(Color.FromArgb(80, 255, 255, 255));
-                    else if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.Animated && !isBright)
-                        BlackCover.Fill = new SolidColorBrush(Color.FromArgb(80, 0, 0, 0));
-                    ApplyPlaybackTheme(ExpandedPlayerThemeFactory.Create(_uiSettings, _lyricSettings, _albumMainColor, isBright));
-                    if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.LikeApple)
-                        _likeAppleBackgroundLayer.SetLightTheme(isBright);
-
-                    //LoadLyricsBox();
-                    RefreshUIColor();
-                    if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.Animated)
-                    {
-                        BgRect00.Fill = new SolidColorBrush(_albumColors[0]);
-                        BgRect01.Fill = new SolidColorBrush(_albumColors[1]);
-                        BgRect02.Fill = new SolidColorBrush(_albumColors[2]);
-                        BgRect10.Fill = new SolidColorBrush(_albumColors[3]);
-                        BgRect11.Fill = new SolidColorBrush(_albumColors[4]);
-                        BgRect12.Fill = new SolidColorBrush(_albumColors[5]);
-                        BgRect20.Fill = new SolidColorBrush(_albumColors[6]);
-                        BgRect21.Fill = new SolidColorBrush(_albumColors[7]);
-                        BgRect22.Fill = new SolidColorBrush(_albumColors[8]);
-                    }
-
-                    if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.Isolation)
-                    {
-                        _canvasState.AlbumColorVectors = _albumColorVectors;
-                        _isolationBackgroundLayer.ApplyShaderProperties();
-                    }
-
-                    if (_uiSettings.ExpandedPlayerBackgroundType == BackgroundType.LikeApple)
-                    {
-                        using var likeAppleCover = _state.CoverStream.CloneStream();
-                        await _likeAppleBackgroundLayer.SetArtworkAsync(likeAppleCover);
-                    }
-                }
-                catch
-                {
-                }
-        });
-    }
-
 
     private void LuminousBackground_OnUnloaded(object sender, RoutedEventArgs e)
     {
         if (_canvasResourcesReleased) return;
         _canvasResourcesReleased = true;
+        _coverCancellation?.Cancel();
+        _coverCancellation?.Dispose();
+        _coverCancellation = null;
+        _idleOverlayTimer?.Stop();
         // The control's own Unloaded follows GameLoopStopped. An ancestor's
         // Unloaded (or the page's cleanup) can precede the last Draw callback.
         var canvas = (CanvasAnimatedControl)sender;
@@ -1140,15 +1406,12 @@ public sealed partial class ExpandedPlayer : Page
         _lyricBox.ReleaseResources();
         _debugOverlayLayer.Dispose();
         _isolationBackgroundLayer.DisposeShader();
-        _likeAppleBackgroundLayer.Dispose();
         canvas.RemoveFromVisualTree();
         LuminousBackground = null;
     }
 
     public Task Show()
     {
-        MainGrid.Margin = new Thickness(0, 0, 0, 80);
-
         var btnAni = new DoubleAnimation
         {
             To = 1,
@@ -1167,8 +1430,6 @@ public sealed partial class ExpandedPlayer : Page
     {
         _ = this.RunOnUIThreadAsync(() =>
         {
-            MainGrid.Margin = new Thickness(0);
-
             var btnAni = new DoubleAnimation
             {
                 To = 0,
@@ -1185,7 +1446,7 @@ public sealed partial class ExpandedPlayer : Page
 
     internal void OnPlaybarVisibilityChanged(bool isActivated)
     {
-        if (!_uiSettings.AutoHidePlaybar) return;
+        if (!isActivated && !_playBarAutoHide.IsActive) return;
         if (isActivated)
             Show();
         else
@@ -1199,15 +1460,7 @@ public sealed partial class ExpandedPlayer : Page
 
     private void LuminousBackground_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        UpdateShaderResolution();
-    }
-
-    private void UpdateShaderResolution()
-    {
-        if (_isCleanedUp || LuminousBackground is null) return;
-        _isolationBackgroundLayer.UpdateResolution(
-            LuminousBackground.ConvertDipsToPixels((float)LuminousBackground.ActualWidth, CanvasDpiRounding.Round),
-            LuminousBackground.ConvertDipsToPixels((float)LuminousBackground.ActualHeight, CanvasDpiRounding.Round));
+        WakeLyricCanvas();
     }
 
     private void LuminousBackground_CreateResources(CanvasAnimatedControl sender, CanvasCreateResourcesEventArgs args)
@@ -1215,16 +1468,13 @@ public sealed partial class ExpandedPlayer : Page
         if (_isCleanedUp || _canvasResourcesReleased) return;
         // Canvas-level configuration (not a layer concern)
         SyncCanvasState();
+        SyncCanvasSettings();
         LuminousBackground.DpiScale = _lyricSettings.IsolationScale;
-        if (!_lyricSettings.IsolationFullThrottle)
-        {
-            LuminousBackground.IsFixedTimeStep = true;
-            LuminousBackground.TargetElapsedTime = TimeSpan.FromMilliseconds(16.6 * (60d / _lyricSettings.IsolationFPS));
-        }
+        RunOnUIThread(SyncCanvasRasterizationScale);
+        ConfigureFramePacing();
 
         // Delegate to composable layers
         _expandedCanvasHost.CreateResources(sender, args);
-        UpdateShaderResolution();
     }
 
     private void LuminousBackground_Update(ICanvasAnimatedControl sender, CanvasAnimatedUpdateEventArgs args)
@@ -1232,22 +1482,27 @@ public sealed partial class ExpandedPlayer : Page
         if (_isCleanedUp) return;
         SyncCanvasState();
         _expandedCanvasHost.Update(sender, args);
+        TryPauseIdleLyricCanvas();
     }
 
     private void LuminousBackground_Draw(ICanvasAnimatedControl sender, CanvasAnimatedDrawEventArgs args)
     {
         if (_isCleanedUp) return;
         SyncCanvasState();
-        if (!_canvasState.ShowDebugOverlay)
-        {
-            _canvasState.LastFrameDrawMilliseconds = 0;
-            _expandedCanvasHost.Draw(sender, args);
-            return;
-        }
-
         var drawStartedAt = Stopwatch.GetTimestamp();
-        _expandedCanvasHost.Draw(sender, args);
-        _canvasState.LastFrameDrawMilliseconds = Stopwatch.GetElapsedTime(drawStartedAt).TotalMilliseconds;
+        var session = args.DrawingSession;
+        _expandedCanvasHost.Draw(sender, session, args.Timing);
+        session.Dispose();
+        var drawnAt = Stopwatch.GetTimestamp();
+        _canvasState.LastFrameDrawMilliseconds = _canvasState.ShowDebugOverlay
+            ? Stopwatch.GetElapsedTime(drawStartedAt, drawnAt).TotalMilliseconds
+            : 0;
+    }
+
+    private void ConfigureFramePacing()
+    {
+        LuminousBackground.IsFixedTimeStep = !_lyricSettings.IsolationFullThrottle;
+        LuminousBackground.TargetElapsedTime = TimeSpan.FromSeconds(1 / Math.Clamp(_lyricSettings.IsolationFPS, 1, 240));
     }
 
 
@@ -1303,23 +1558,32 @@ public sealed partial class ExpandedPlayer : Page
     {
         if (_isCleanedUp) return;
         _isCleanedUp = true;
+        _coverCancellation?.Cancel();
+        _coverCancellation?.Dispose();
+        _coverCancellation = null;
+        _idleOverlayTimer?.Stop();
 
         _secondTickListener.Detach();
         _enteredForegroundListener.Detach();
         _playBarVisibilityListener.Detach();
         _stateChangedListener.Detach();
+        _lyricSettingsChangedListener.Detach();
+        _uiSettingsChangedListener.Detach();
+        _playbackSettingsChangedListener.Detach();
         _surfaceStoreChangedListener.Detach();
+        _escapeRequestedListener.Detach();
         _seekRequestedListener.Detach();
         ViewModel.Dispose();
         _lyricRenderSettings.SettingsChanged -= OnLyricEffectSettingsChanged;
-        Window.Current.SizeChanged -= Current_SizeChanged;
+        if (_windowSizeSubscribed)
+        {
+            _windowSizeSubscribed = false;
+            Window.Current.SizeChanged -= Current_SizeChanged;
+        }
+
         _lyricBox.OnBeforeRender -= LyricBox_OnBeforeRender;
+        _lyricBox.ScrollPreviewChanged -= LyricBox_ScrollPreviewChanged;
+        _lyricBox.OnChanged -= WakeLyricCanvas;
         _lyricBox.OnLyricLineClicked -= LyricBoxOnOnRequestSeek;
-        if (_uiSettings.AlbumRotate)
-            RotateAnimationSet.Stop();
-        if (_uiSettings.ExpandAlbumBreath) ImageAlbumAni?.Stop();
-        _expandedPlayerWindow?.Closed -= ExpandedPlayerClosed;
-        _expandedPlayerWindow = null;
-        _player.EnableFFTProcessing = _playbackSettings.EnableFFT || _playbackSettings.ShowSpectrum;
     }
 }
