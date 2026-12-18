@@ -1,17 +1,5 @@
 using System;
-using HyPlayer.LyricRenderer.Abstraction;
 namespace HyPlayer.LyricRenderer.Text;
-
-public readonly record struct FocusedEffectOutsets(float Left, float Top, float Right, float Bottom)
-{
-    public static FocusedEffectOutsets None => new(0, 0, 0, 0);
-}
-
-public readonly record struct FocusedRevealClip(float Left, float Top, float Width, float Height)
-{
-    public float Right => Left + Width;
-    public float Bottom => Top + Height;
-}
 
 public static class FocusedRevealClipCalculator
 {

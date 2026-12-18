@@ -85,8 +85,17 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         var actualText = tokens.Count > 0
             ? string.Join("", tokens.Select(t => t.Text))
             : request.Text;
-        var wrappedText = WrapText(request.Session, actualText, textFormat, requestedWidth, request.CanvasHeight);
+        var wrappedText = WrapText(request.Session, actualText, textFormat, requestedWidth, request.CanvasHeight,
+            out var wrapped, out var measuredWidth);
         var textLayout = new CanvasTextLayout(request.Session, wrappedText, textFormat, requestedWidth, request.CanvasHeight);
+        var stableMinimumWidth = wrapped || textLayout.LineCount != 1 ||
+                                 translationLayout is { LineCount: not 1 } ||
+                                 transliterationLayout is { LineCount: not 1 }
+            ? float.PositiveInfinity
+            : MathF.Ceiling((float)Math.Max(
+                Math.Max(measuredWidth, textLayout.LayoutBounds.Width),
+                Math.Max(translationLayout?.LayoutBounds.Width ?? 0, transliterationLayout?.LayoutBounds.Width ?? 0))) +
+              StableWidthSlack;
         var lyricSourceIndexMap = CreateSourceIndexMap(wrappedText, actualText);
         var lyricTokenIndexMap = CreateTokenIndexMap(tokens, t => t.Text);
         var transliterationSourceIndexMap = transliterationActual is not null
@@ -110,18 +119,14 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         // 音译必须始终进入动态 Glyph 层，否则 WholeLine 模式会绕过目标选择和聚焦特效链。
         var useDynamicTransliteration = transliterationLayout is not null;
 
-        var staticPersistCache = CreatePersistCache(request.Session, renderingWidth, renderingHeight, request.Context.Dpi, request.Context.Effects.CacheRenderTarget, out var staticSession);
-        var defaultTextPersistCache = CreatePersistCache(request.Session, renderingWidth, renderingHeight, request.Context.Dpi, request.Context.Effects.CacheRenderTarget, out var defaultTextSession);
+        var staticPersistCache = CreatePersistCache(request.Session, out var staticSession);
+        var defaultTextPersistCache = CreatePersistCache(request.Session, out var defaultTextSession);
         ICanvasImage? defaultTransliterationPersistCache = null;
         CanvasDrawingSession? transliterationSessionToDispose = null;
         if (useDynamicTransliteration)
         {
             defaultTransliterationPersistCache = CreatePersistCache(
                 request.Session,
-                renderingWidth,
-                renderingHeight,
-                request.Context.Dpi,
-                request.Context.Effects.CacheRenderTarget,
                 out transliterationSessionToDispose);
         }
         ICanvasImage? defaultTranslationPersistCache = null;
@@ -130,10 +135,6 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         {
             defaultTranslationPersistCache = CreatePersistCache(
                 request.Session,
-                renderingWidth,
-                renderingHeight,
-                request.Context.Dpi,
-                request.Context.Effects.CacheRenderTarget,
                 out translationSessionToDispose);
         }
         var sizePixelRect = new Rect(0, 0, renderingWidth, renderingHeight);
@@ -252,6 +253,8 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
             DefaultTextPersistCache = defaultTextPersistCache,
             DefaultTransliterationPersistCache = defaultTransliterationPersistCache,
             DefaultTranslationPersistCache = defaultTranslationPersistCache,
+            HasStaticContent = transliterationLayout is not null && !useDynamicTransliteration,
+            LayoutDrawOffsetX = drawOffsetX,
             SizePixelRect = sizePixelRect,
             TextRenderActualTop = textRenderActualTop,
             TranslationRenderActualTop = translationRenderActualTop,
@@ -259,6 +262,7 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
             RenderingWidth = renderingWidth,
             RenderingHeight = renderingHeight,
             ScalingCenterX = scalingCenterX,
+            StableMinimumWidth = stableMinimumWidth,
             IdleColor = request.IdleColor,
             FocusingColor = request.FocusingColor,
             LyricGlyphClusters = lyricGlyphClusters,
@@ -268,8 +272,6 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         snapshot.PrepareDirectDrawing(request.LineStartTime, request.LineEndTime);
         return snapshot;
     }
-
-
 
     private static long[] CreateTokenStartTimes(IReadOnlyList<LyricTextToken> tokens)
     {
@@ -444,13 +446,19 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         };
     }
 
+    private const float StableWidthSlack = 2;
+
     private static string WrapText(
         CanvasDrawingSession session,
         string text,
         CanvasTextFormat textFormat,
         float requestedWidth,
-        float canvasHeight)
+        float canvasHeight,
+        out bool wrapped,
+        out double measuredWidth)
     {
+        wrapped = false;
+        measuredWidth = 0;
         using var tmpTextLayout = new CanvasTextLayout(session, text, textFormat, int.MaxValue, canvasHeight);
         var span = text.AsSpan();
         var lastSpaceIndex = 0;
@@ -468,8 +476,10 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
                 length += region[0].LayoutBounds.Width;
             }
 
+            measuredWidth += length;
             if (currentLineLength + length > requestedWidth)
             {
+                wrapped = true;
                 if (lastSpaceIndex != 0)
                 {
                     sb.Append('\n');
@@ -640,21 +650,10 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
 
     private static ICanvasImage CreatePersistCache(
         CanvasDrawingSession session,
-        float renderingWidth,
-        float renderingHeight,
-        float dpi,
-        bool cacheRenderTarget,
         out CanvasDrawingSession drawingSession)
     {
-        if (!cacheRenderTarget)
-        {
             var commandList = new CanvasCommandList(session);
             drawingSession = commandList.CreateDrawingSession();
             return commandList;
-        }
-
-        var renderTarget = new CanvasRenderTarget(session, renderingWidth, renderingHeight, dpi);
-        drawingSession = renderTarget.CreateDrawingSession();
-        return renderTarget;
     }
 }
