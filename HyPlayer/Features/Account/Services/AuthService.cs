@@ -5,13 +5,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Windows.Security.ExchangeActiveSyncProvisioning;
 using Windows.Storage;
+using HyPlayer.Application.Loading;
 using HyPlayer.Application.Notifications;
 using HyPlayer.Application.State;
 using HyPlayer.Domain.Settings;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.Platform.Network;
 using HyPlayer.Platform.Runtime.Background;
-using HyPlayer.Platform.Storage.Cache;
 using HyPlayer.PlayCore.Abstraction.Interfaces.ProvidableItem;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
 using HyPlayer.PlayCore.Abstraction.Models;
@@ -92,53 +92,29 @@ public class AuthService : IAuthService
     }
 
     /// <inheritdoc />
-    public async Task<AuthResult> TryLoadSavedLoginAsync()
+    public async Task<SavedLoginResult> TryLoadSavedLoginAsync(CancellationToken cancellationToken = default)
     {
         try
         {
             var sessionValues = _authSessionStore.Load();
             if (sessionValues.Count == 0 && !_additionalConfigurationProvider.HasAdditionalConfiguration)
-                return new AuthResult(false);
+                return new SavedLoginResult(SavedLoginStatus.NoSavedSession);
 
             if (sessionValues.Count > 0)
                 await _authenticationProvider.ImportSessionAsync(sessionValues);
-            return await CompleteLoginAsync(false);
+            var result = await CompleteLoginCoreAsync(cancellationToken);
+            if (result.IsSuccess)
+                return new SavedLoginResult(SavedLoginStatus.Succeeded);
+
+            return new SavedLoginResult(sessionValues.Count > 0
+                ? SavedLoginStatus.Rejected : SavedLoginStatus.NoSavedSession, result.ErrorMessage);
         }
         catch (Exception ex)
         {
-            return new AuthResult(false, ex.Message);
+            return new SavedLoginResult(SavedLoginStatus.Unreachable, ex.Message);
         }
     }
 
-    /// <inheritdoc />
-    public async Task<AuthResult> LoginWithPasswordAsync(string account, string password)
-    {
-        try
-        {
-            var countryCode = string.Empty;
-            if (account.StartsWith('+'))
-            {
-                var spaceIdx = account.IndexOf(' ');
-                countryCode = account[1..spaceIdx];
-                account = account[(spaceIdx + 1)..];
-            }
-
-            if (!string.IsNullOrEmpty(countryCode) && countryCode != "86")
-                return new AuthResult(false, "Provider login currently supports the default phone country code only.");
-
-            var sessionInfo = await _authenticationProvider.LoginAsync(account, password);
-            if (!sessionInfo.IsAuthenticated)
-                return new AuthResult(false, "登录失败");
-
-            return await CompleteLoginAsync(true);
-        }
-        catch (Exception ex)
-        {
-            return new AuthResult(false, ex.ToString());
-        }
-    }
-
-    /// <inheritdoc />
     public async Task<AuthQrKeyResult> CreateQrLoginKeyAsync()
     {
         try
@@ -173,8 +149,6 @@ public class AuthService : IAuthService
         {
             var deviceInfo = new EasClientDeviceInformation();
             var deviceId = deviceInfo.Id;
-            var androidId = deviceId.ToString("N")[..16];
-            var imei = deviceId.ToString("N")[16..];
             await _authenticationProvider.AnnounceDeviceAsync(deviceInfo.FriendlyName);
             return new AuthDeviceRegisterResult(true, deviceId.ToString("N"));
         }
@@ -185,25 +159,40 @@ public class AuthService : IAuthService
     }
 
     /// <inheritdoc />
-    public async Task<AuthResult> CompleteLoginAsync(bool clearLoginCache)
+    public async Task<AuthResult> CompleteLoginAsync()
     {
-        if (clearLoginCache)
-            await SimpleCacher.ClearCacheAsync(CacheType.Login);
-
-        var result = await SimpleCacher.GetOrCreateCacheAsync(CacheType.Login, "userStatus", async () =>
+        try
         {
-            var statusResult = await _authenticationProvider.GetSessionInfoAsync();
-            if (!statusResult.IsAuthenticated)
-                return null;
-            return statusResult;
-        }, forceRefresh: clearLoginCache || _additionalConfigurationProvider.HasAdditionalConfiguration);
+            return await CompleteLoginCoreAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            return new AuthResult(false, LoadFailureClassifier.Classify(ex).Reason);
+        }
+    }
 
-        if (result is not { IsAuthenticated: true })
-            return new AuthResult(false);
+    private async Task<AuthResult> CompleteLoginCoreAsync(
+        CancellationToken cancellationToken)
+    {
+        var result = await _authenticationProvider.GetSessionInfoAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
+        if (result is null) throw new InvalidOperationException("无法确认登录状态");
+        if (!result.IsAuthenticated) return new AuthResult(false, "登录已失效，请重新登录");
+
+        cancellationToken.ThrowIfCancellationRequested();
         _authSessionStore.Save(await _authenticationProvider.ExportSessionAsync());
 
-        var providerUser = await TryGetCurrentProviderUserAsync(result);
+        PersonBase? providerUser = null;
+        try
+        {
+            providerUser = await TryGetCurrentProviderUserAsync(result, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            System.Diagnostics.Debug.WriteLine($"Profile lookup failed: {ex.Message}");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
         CurrentUser = providerUser is not null
             ? providerUser
             : new ProviderSessionPerson(_knownTypeIds.UserTypeId)
@@ -237,7 +226,6 @@ public class AuthService : IAuthService
 
         try
         {
-            await SimpleCacher.ClearCacheAsync(CacheType.Login);
             return new AuthResult(true);
         }
         catch (Exception ex)
@@ -255,7 +243,7 @@ public class AuthService : IAuthService
     /// <inheritdoc />
     public void LikeSong()
     {
-        _taskRunner.Forget(LikeSongAsync, "toggle current song like status");
+        _taskRunner.Forget(LikeSongAsync);
     }
 
     /// <inheritdoc />
@@ -311,8 +299,7 @@ public class AuthService : IAuthService
         if (string.IsNullOrWhiteSpace(userId))
             return;
 
-        var likedSongs = await SimpleCacher.GetOrCreateCacheAsync(CacheType.Login, $"likedSongs_{userId}", async () =>
-            await _likableProvider.GetLikedProvidableIdsAsync(_knownTypeIds.SingleSongTypeId));
+            var likedSongs = await _likableProvider.GetLikedProvidableIdsAsync(_knownTypeIds.SingleSongTypeId);
         LikedSongs.Clear();
         LikedSongs.AddRange((likedSongs ?? [])
             .Select(NormalizeSongActualId)
@@ -331,11 +318,14 @@ public class AuthService : IAuthService
             : providerItemId;
     }
 
-    private async Task<PersonBase?> TryGetCurrentProviderUserAsync(ProviderSessionInfo session)
+    private async Task<PersonBase?> TryGetCurrentProviderUserAsync(
+        ProviderSessionInfo session,
+        CancellationToken cancellationToken)
     {
         return string.IsNullOrWhiteSpace(session.UserId)
             ? null
-            : await _itemProvider.GetProvidableItemByIdAsync(_knownTypeIds.UserTypeId + session.UserId) as PersonBase;
+            : await _itemProvider.GetProvidableItemByIdAsync(
+                _knownTypeIds.UserTypeId + session.UserId, cancellationToken) as PersonBase;
     }
 
     private static int MapQrStatusCode(ProviderQrLoginStatus status)

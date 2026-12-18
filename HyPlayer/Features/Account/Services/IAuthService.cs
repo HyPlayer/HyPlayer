@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.PlayCore.Abstraction.Models.Containers;
@@ -30,10 +31,7 @@ public interface IAuthService
     Task ImportRuntimeCookiesAsync(IReadOnlyDictionary<string, string> cookies);
 
     /// <summary>尝试使用已保存 Cookie 恢复登录。</summary>
-    Task<AuthResult> TryLoadSavedLoginAsync();
-
-    /// <summary>使用手机号或邮箱登录。</summary>
-    Task<AuthResult> LoginWithPasswordAsync(string account, string password);
+    Task<SavedLoginResult> TryLoadSavedLoginAsync(CancellationToken cancellationToken = default);
 
     /// <summary>创建二维码登录 Key。</summary>
     Task<AuthQrKeyResult> CreateQrLoginKeyAsync();
@@ -45,7 +43,7 @@ public interface IAuthService
     Task<AuthDeviceRegisterResult> RegisterCurrentDeviceAsync();
 
     /// <summary>完成登录后的认证状态同步。</summary>
-    Task<AuthResult> CompleteLoginAsync(bool clearLoginCache);
+    Task<AuthResult> CompleteLoginAsync();
 
     /// <summary>登出并清理认证缓存。</summary>
     Task<AuthResult> LogoutAsync();

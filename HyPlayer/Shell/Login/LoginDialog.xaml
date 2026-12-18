@@ -4,10 +4,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:muxc="using:Microsoft.UI.Xaml.Controls"
     xmlns:uiControls="using:HyPlayer.UI.Controls"
-    Title="登录"
+    Title="扫码登录"
     CloseButtonText="取消"
-    PrimaryButtonStyle="{StaticResource AccentButtonStyle}"
-    PrimaryButtonText="登录"
     Style="{StaticResource DefaultContentDialogStyle}">
 
     <Grid>
@@ -22,32 +20,6 @@
                 <RowDefinition />
                 <RowDefinition />
             </Grid.RowDefinitions>
-            <uiControls:PivotView>
-                <uiControls:PivotEx
-                    x:Name="LoginPivot"
-                    Padding="0,48,0,0"
-                    SelectionChanged="OnLoginPivotSelectionChanged">
-                <PivotItem Header="密码登录">
-                    <Grid>
-                        <StackPanel Orientation="Vertical" Spacing="12">
-                            <TextBox
-                                x:Name="TextBoxAccount"
-                                KeyDown="TextBoxAccount_OnKeyDown"
-                                PlaceholderText="手机 / 邮箱" />
-                            <PasswordBox
-                                x:Name="TextBoxPassword"
-                                KeyDown="TextBoxPassword_OnKeyDown"
-                                PlaceholderText="密码" />
-                            <Grid>
-                                <TextBlock
-                                    VerticalAlignment="Center"
-                                    Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}"
-                                    Text="登录代表你同意相关条款" />
-                            </Grid>
-                        </StackPanel>
-                    </Grid>
-                </PivotItem>
-                <PivotItem Header="扫码登录">
                     <Grid>
                         <Image
                             x:Name="QrContainer"
@@ -83,56 +55,6 @@
                             </Button>
                         </StackPanel>
                     </Grid>
-                </PivotItem>
-                </uiControls:PivotEx>
-            </uiControls:PivotView>
-
-            <StackPanel
-                Grid.Row="2"
-                Width="400"
-                Margin="3,12,0,0"
-                HorizontalAlignment="Stretch"
-                Orientation="Horizontal">
-                <Button
-                    x:Name="QQLogin"
-                    Height="32"
-                    Padding="2"
-                    Background="Transparent"
-                    BorderBrush="Transparent"
-                    Click="ThirdPartyLogin_Click"
-                    Tag="QQ"
-                    ToolTipService.ToolTip="使用QQ登录">
-                    <BitmapIcon Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}"
-                                UriSource="/Assets/ThirdPartyIcons/QQ.png" />
-                </Button>
-                <Button
-                    x:Name="WXLogin"
-                    Height="32"
-                    Padding="4"
-                    Background="Transparent"
-                    BorderBrush="Transparent"
-                    Click="ThirdPartyLogin_Click"
-                    Tag="WX"
-                    ToolTipService.ToolTip="使用微信登录">
-                    <BitmapIcon Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}"
-                                UriSource="/Assets/ThirdPartyIcons/WX.png" />
-                </Button>
-                <Button
-                    x:Name="WBLogin"
-                    Height="32"
-                    Padding="5"
-                    Background="Transparent"
-                    BorderBrush="Transparent"
-                    Click="ThirdPartyLogin_Click"
-                    CornerRadius="5"
-                    Tag="WB"
-                    ToolTipService.ToolTip="使用微博登录">
-                    <Button.Content>
-                        <BitmapIcon Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}"
-                                    UriSource="/Assets/ThirdPartyIcons/SinaWB.png" />
-                    </Button.Content>
-                </Button>
-            </StackPanel>
             <HyperlinkButton
                 Grid.Row="2"
                 HorizontalAlignment="Right"

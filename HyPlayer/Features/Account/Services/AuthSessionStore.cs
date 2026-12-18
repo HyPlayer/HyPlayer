@@ -3,12 +3,6 @@ using Windows.Storage;
 
 namespace HyPlayer.Features.Account.Services;
 
-public interface IAuthSessionStore
-{
-    IReadOnlyDictionary<string, string> Load();
-    void Save(IReadOnlyDictionary<string, string> sessionValues);
-}
-
 public sealed class AuthSessionStore : IAuthSessionStore
 {
     private const string ContainerName = "AuthSession";
