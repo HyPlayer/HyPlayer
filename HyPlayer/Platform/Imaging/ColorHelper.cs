@@ -20,65 +20,59 @@ namespace HyPlayer.Platform.Imaging;
 public static class ColorHelper
 {
     private const int PattleImageSize = 224;
-    private static readonly CelebiQuantizer Quantizer = new();
-    private static readonly SemaphoreSlim PattleInferenceGate = new(1, 1);
-    private static readonly object PattleSessionSync = new();
+    private static readonly CelebiQuantizer _quantizer = new();
+    private static readonly SemaphoreSlim _pattleInferenceGate = new(1, 1);
+    private static readonly object _pattleSessionSync = new();
     private static Task<LearningModelSession>? _pattleSessionTask;
 
+    public static async Task<(Color Theme, List<Vector3>? Palette)> ExtractCoverAsync(
+        Uri uri, ColorGeneratorType generatorType, bool includePalette, bool useLab, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var stream = await RandomAccessStreamReference.CreateFromUri(uri).OpenReadAsync().AsTask(token);
+        token.ThrowIfCancellationRequested();
+        return await ExtractColorsAsync(stream, generatorType, includePalette, useLab);
+    }
+
     public static async Task<Color> ExtractThemeColorFromStream(
-        IRandomAccessStream stream,
-        ColorGeneratorType generatorType = ColorGeneratorType.Auto)
+        IRandomAccessStream stream, ColorGeneratorType generatorType = ColorGeneratorType.Auto) =>
+        (await ExtractColorsAsync(stream, generatorType, false, false)).Theme;
+
+    private static async Task<(Color Theme, List<Vector3>? Palette)> ExtractColorsAsync(
+        IRandomAccessStream stream, ColorGeneratorType generatorType, bool includePalette, bool useLab)
     {
         if (generatorType == ColorGeneratorType.PattleCNN)
         {
             try
             {
                 var palette = await ExtractPattlePaletteFromStream(stream);
-                return AveragePalette(palette);
+                return (AveragePalette(palette), includePalette ? palette : null);
             }
             catch (Exception exception)
             {
-                Debug.WriteLine($"PattleCNN theme extraction failed: {exception}");
+                Debug.WriteLine($"PattleCNN extraction failed: {exception}");
                 stream.Seek(0);
             }
         }
 
         var decoder = await BitmapDecoder.CreateAsync(stream);
         var colors = await ImageDecoder.GetPixelColor(decoder);
-        if (colors.Count == 0) return Colors.Black;
+        if (colors.Count == 0) return (Colors.Black, null);
         var color = Vector4.Zero;
         foreach (var item in colors) color += item;
         color /= colors.Count;
-        return Color.FromArgb((byte)color.X, (byte)color.Y, (byte)color.Z, (byte)color.W);
+        var theme = Color.FromArgb((byte)color.X, (byte)color.Y, (byte)color.Z, (byte)color.W);
+        return (theme, includePalette ? ExtractClassicPalette(colors, useLab) : null);
     }
 
-    public static async Task<List<Vector3>> ExtractPaletteFromStream(
-        IRandomAccessStream stream,
-        ColorGeneratorType generatorType = ColorGeneratorType.Auto)
+    private static List<Vector3> ExtractClassicPalette(List<Vector4> colors, bool useLab)
     {
-        if (generatorType == ColorGeneratorType.PattleCNN)
-        {
-            try
-            {
-                return await ExtractPattlePaletteFromStream(stream);
-            }
-            catch (Exception exception)
-            {
-                Debug.WriteLine($"PattleCNN palette extraction failed: {exception}");
-                stream.Seek(0);
-            }
-        }
-
-        return await ExtractClassicPaletteFromStream(stream);
-    }
-
-    private static async Task<List<Vector3>> ExtractClassicPaletteFromStream(IRandomAccessStream stream)
-    {
-        var decoder = await BitmapDecoder.CreateAsync(stream);
-        var colors = await ImageDecoder.GetPixelColor(decoder);
         var inputs = colors.Select(t => new ArgbColor(t)).ToList();
         if (inputs.Count == 0) return [Vector3.Zero, Vector3.Zero, Vector3.Zero, Vector3.Zero];
-        var quantized = Quantizer.Quantize(inputs, 32).Colors;
+        var quantized = useLab
+            ? _quantizer.Quantize(inputs, 32).Colors
+            : new WsMeansQuantizer { UseLab = false }
+                .Quantize(inputs, 32, new WuQuantizer().Quantize(inputs, 32).Colors.Keys.ToList()).Colors;
         var selector = new HctColorSelector();
         var scored = selector.SelectColors(quantized)
             .Select(t => new Vector3(t.Red, t.Green, t.Blue))
@@ -93,7 +87,7 @@ public static class ColorHelper
     {
         var input = await PreparePattleInputAsync(stream);
         var session = await GetPattleSessionAsync();
-        await PattleInferenceGate.WaitAsync();
+        await _pattleInferenceGate.WaitAsync();
         try
         {
             var image = TensorFloat.CreateFromArray(
@@ -119,13 +113,13 @@ public static class ColorHelper
         }
         finally
         {
-            PattleInferenceGate.Release();
+            _pattleInferenceGate.Release();
         }
     }
 
     private static Task<LearningModelSession> GetPattleSessionAsync()
     {
-        lock (PattleSessionSync)
+        lock (_pattleSessionSync)
             return _pattleSessionTask ??= LoadPattleSessionAsync();
     }
 

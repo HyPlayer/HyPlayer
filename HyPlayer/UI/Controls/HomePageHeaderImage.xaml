@@ -4,46 +4,56 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:toolkit="using:CommunityToolkit.WinUI"
+    xmlns:frieren="using:Microsoft.Toolkit.Uwp.UI.Controls"
     Loaded="OnLoaded"
-    Loading="OnLoading"
     Unloaded="OnUnloaded"
     mc:Ignorable="d">
     <UserControl.Resources>
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Light">
-                    <LinearGradientBrush x:Name="BackgroundGradient" StartPoint="0.8,0" EndPoint="0.8,1">
+                    <SolidColorBrush x:Key="HeaderShade" Color="#60000000" />
+                    <Color x:Key="HeaderFadeColor">#F3F3F3</Color>
+                    <LinearGradientBrush x:Key="BackgroundGradient" StartPoint="0.8,0" EndPoint="0.8,1">
                         <GradientStop Offset="0.8" Color="#CED8E4" />
                         <GradientStop Offset="1.0" Color="#D5DBE3" />
                     </LinearGradientBrush>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
+                    <Color x:Key="HeaderFadeColor">#202020</Color>
+                    <SolidColorBrush x:Key="HeaderShade" Color="#60000000" />
                     <SolidColorBrush x:Key="BackgroundGradient" Color="Black" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
+                    <Color x:Key="HeaderFadeColor">Black</Color>
+                    <SolidColorBrush x:Key="HeaderShade" Color="Black" />
                     <SolidColorBrush x:Key="BackgroundGradient" Color="Black" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
     </UserControl.Resources>
-    <Grid>
-        <Grid
-            x:Name="ImageGrid"
-            Background="{ThemeResource BackgroundGradient}"
-            Opacity="0">
-            <Image
-                x:Name="HeroImage"
-                ImageOpened="OnImageOpened"
-                Stretch="UniformToFill" />
-
-            <Image
-                x:Name="HeroOverlayImage"
-                Opacity="0.5"
-                Stretch="UniformToFill" />
-
-        </Grid>
-        <Rectangle x:Name="ImageGridSurfaceRec" Fill="Transparent" />
+    <Grid Background="{ThemeResource BackgroundGradient}">
+        <frieren:ImageEx
+            x:Name="HeroImage"
+            ImageExOpened="OnImageOpened"
+            IsCacheEnabled="True"
+            Source="{x:Bind ImageUri, Mode=OneWay}"
+            Stretch="UniformToFill">
+            <frieren:ImageEx.Template>
+                <ControlTemplate TargetType="frieren:ImageEx">
+                    <Image x:Name="Image" Stretch="{TemplateBinding Stretch}" />
+                </ControlTemplate>
+            </frieren:ImageEx.Template>
+        </frieren:ImageEx>
+        <Rectangle Fill="{ThemeResource HeaderShade}" />
+        <Rectangle Height="120" VerticalAlignment="Bottom">
+            <Rectangle.Fill>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Offset="0" Color="{Binding Source={ThemeResource HeaderFadeColor}, Converter={StaticResource TransparentColorConverter}}" />
+                    <GradientStop Offset="1" Color="{ThemeResource HeaderFadeColor}" />
+                </LinearGradientBrush>
+            </Rectangle.Fill>
+        </Rectangle>
         <Button
             x:Name="CopyrightInfoButton"
             Width="28"
@@ -52,6 +62,7 @@
             Padding="0"
             HorizontalAlignment="Right"
             VerticalAlignment="Bottom"
+            AutomationProperties.Name="查看图片版权信息"
             Background="#99000000"
             Click="OnCopyrightClick"
             CornerRadius="14"

@@ -7,13 +7,13 @@ namespace HyPlayer.Playback.Tests;
 public sealed class AudioCoverTests
 {
     // A JPEG signature is enough for TagLib's APIC/picture-block format detection.
-    private static readonly byte[] CoverBytes = [0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 0xff, 0xd9];
+    private static readonly byte[] _coverBytes = [0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 0xff, 0xd9];
 
     [Test]
     public void EncodedCover_ShouldReadFromStartAndIdentifyFrontCover()
     {
         using var encoded = new MemoryStream();
-        encoded.Write(CoverBytes); // encoder leaves the stream at EOF
+        encoded.Write(_coverBytes); // encoder leaves the stream at EOF
         var picture = TagLibHelper.CreateCoverPicture(encoded);
         AssertCover(picture);
     }
@@ -46,7 +46,7 @@ public sealed class AudioCoverTests
 
     private static void RoundTrip(MemoryStream audio, string extension)
     {
-        using var coverStream = new MemoryStream(CoverBytes);
+        using var coverStream = new MemoryStream(_coverBytes);
         var picture = TagLibHelper.CreateCoverPicture(coverStream);
         using var abstraction = new UwpStorageFileAbstraction(audio, audio, "fixture" + extension);
         using (var file = TagLibHelper.Create(abstraction, extension))
@@ -70,7 +70,7 @@ public sealed class AudioCoverTests
 
     private static void AssertCover(IPicture picture)
     {
-        if (!picture.Data.Data.SequenceEqual(CoverBytes) || picture.Type != PictureType.FrontCover ||
+        if (!picture.Data.Data.SequenceEqual(_coverBytes) || picture.Type != PictureType.FrontCover ||
             picture.MimeType != "image/jpeg")
             throw new InvalidOperationException("Cover bytes/type/MIME changed.");
     }
