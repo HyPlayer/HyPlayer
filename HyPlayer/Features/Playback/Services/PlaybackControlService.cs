@@ -99,6 +99,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     private OwnedCancellation? _playbackCts;
     private OwnedCancellation? _prefetchCts;
     private long _playbackGeneration;
+    private (long Generation, int Revision)? _directNext;
     private const long PrepareRetryDelayMilliseconds = 8000;
     private long _prepareRetryAfter;
     private bool _loadTimedOut;
@@ -172,6 +173,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             _globalTimer.SecondTick += OnGlobalTimerSecondTick;
             _playbackSettings.PropertyChanged += OnPlaybackSettingsPropertyChanged;
             graphPlayer.OnTrackReachesEnd += OnTrackReachesEnd;
+            graphPlayer.OnPlaybackSourceFailed += OnPlaybackSourceFailed;
             graphPlayer.OnGlobalPlaybackStatusChanged += OnGlobalPlaybackStatusChanged;
             graphPlayer.OnPositionChanged += OnPositionChanged;
             graphPlayer.OnIdlePositionChanged += OnIdlePositionChanged;
@@ -319,6 +321,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     {
         if (!IsCurrentGeneration(context.Source, context.Generation)
             || !context.CanPreload
+            || _directNext == (context.Generation, _state.QueueRevision)
             || Environment.TickCount64 < Interlocked.Read(ref _prepareRetryAfter))
             return null;
 
@@ -388,6 +391,11 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
                     ct)
                 .ConfigureAwait(false);
             incomingSource = _audioService.TakeLastPreparedSource();
+        }
+        catch (DirectPlaybackRequiredException)
+        {
+            _directNext = (context.Generation, queueRevision);
+            return null;
         }
         finally
         {
@@ -1225,7 +1233,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
 
         _state.Position = position;
         _lyricService.Tick(position);
-        if (_currentSource is { } source)
+        if (_currentSource is { } source and not AudioGraphPlaybackSource { UseNativeMediaPlayer: true })
         {
             var generation = _playbackGeneration;
             _taskRunner.Forget(
@@ -1261,6 +1269,32 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         _taskRunner.Forget(
             HandleTrackEndedSafeAsync(source, _playbackGeneration),
             "handle track ended");
+    }
+
+    private void OnPlaybackSourceFailed(IPlaybackSource source, Exception error)
+    {
+        _taskRunner.Forget(HandleSourceFailureAsync(source, error), "handle media playback failure");
+    }
+
+    private async Task HandleSourceFailureAsync(IPlaybackSource source, Exception error)
+    {
+        await _transitionGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed || !ReferenceEquals(source, _currentSource)) return;
+            var song = _state.NowPlayingProviderItem;
+            await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
+            await HandleNotificationAsync(new PlaybackRequestFailedNotification
+            {
+                Song = song,
+                Reason = "MediaPlayer playback failed",
+                Exception = error
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            _transitionGate.Release();
+        }
     }
 
     private void OnPlaybackStatePropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -1436,6 +1470,12 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             }
 
             if (_restriction.HandlesTrackCompleted(_state.NowPlayingProviderItem)) return;
+
+            if (endedSource is AudioGraphPlaybackSource { UseNativeMediaPlayer: true })
+            {
+                await MoveNextAndPlayCoreAsync(false, true, CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
 
             await _activeTransition
                 .OnTrackCompletedAsync(
@@ -1775,9 +1815,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         long generation,
         TimeSpan position)
     {
-        var duration = _player is AudioGraphPlayer { PrimaryAudioInputNode.Duration: { } actualDuration }
-            ? actualDuration
-            : TimeSpan.Zero;
+        var duration = _player is AudioGraphPlayer graph ? graph.PrimaryDuration : TimeSpan.Zero;
         return new TrackTransitionContext
         {
             Host = new TransitionHost(this),
@@ -1785,7 +1823,8 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             Generation = generation,
             Position = position,
             Duration = duration,
-            CanPreload = _playCore.ActivePlayModeId is not ("sgl" or "ltg")
+            CanPreload = source is not AudioGraphPlaybackSource { UseNativeMediaPlayer: true }
+                         && _playCore.ActivePlayModeId is not ("sgl" or "ltg")
                          && duration > _minimumPreloadDuration,
             PlaybackRate = _player.GetPlaybackSourceSpeed(source),
             CrossFadeDuration = TimeSpan.FromSeconds(Math.Clamp(_playbackSettings.CrossFadeTime, 2d, 10d)),
@@ -1950,6 +1989,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         if (_player is AudioGraphPlayer graphPlayer)
         {
             graphPlayer.OnTrackReachesEnd -= OnTrackReachesEnd;
+            graphPlayer.OnPlaybackSourceFailed -= OnPlaybackSourceFailed;
             graphPlayer.OnGlobalPlaybackStatusChanged -= OnGlobalPlaybackStatusChanged;
             graphPlayer.OnPositionChanged -= OnPositionChanged;
             graphPlayer.OnIdlePositionChanged -= OnIdlePositionChanged;

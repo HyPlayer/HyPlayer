@@ -357,11 +357,10 @@ public sealed partial class WidgetPage : Page
     {
         _lyricBox.Context.IsPlaying = _state.IsPlaying;
         if (_lyricTrackGuard.Holds(_state.NowPlayingProviderItem, Stopwatch.GetTimestamp())) return;
-        var node = _player.PrimaryAudioInputNode;
-        if (node == null) return;
+        if (!_player.TryGetPrimaryClock(out var clock, out var current, out var speed)) return;
         var seek = _positionChangedBySeeking;
-        var position = _lyricClock.Next(node, _player.GetPosition(node).TotalMilliseconds,
-            _player.GlobalPlaybackStatus == PlaybackStatus.Playing, _player.GetSpeed(node), seek);
+        var position = _lyricClock.Next(clock, current.TotalMilliseconds,
+            _player.GlobalPlaybackStatus == PlaybackStatus.Playing, speed, seek);
         if (position < _lyricBox.Context.CurrentLyricTime)
         {
             _lyricBox.Context.CurrentLyricTime = position;
@@ -402,11 +401,10 @@ public sealed partial class WidgetPage : Page
     private void LoadLyrics()
     {
         var lyricInfo = _lyricService.CurrentLyricInfo;
-        var durationMs = _player.PrimaryAudioInputNode?.Duration.TotalMilliseconds ?? 0;
+        var durationMs = _player.PrimaryDuration.TotalMilliseconds;
         if (_state.LyricInfo.PureLyricInfo is not HyALRCLyricInfo alrcLyricInfo)
             _lyricBox.SetLyricLines(LrcConverter.Convert(
-                Utils.ConvertToALRC(_state.LyricInfo.Lyrics,
-                    _player.PrimaryAudioInputNode?.Duration.TotalMilliseconds ?? 0),
+                Utils.ConvertToALRC(_state.LyricInfo.Lyrics, durationMs),
                 _state.LyricInfo.LyricMetadata,
                 _state.LyricInfo.SongMetadata,
                 _setting.OptimizeLyric,

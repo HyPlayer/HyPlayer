@@ -30,6 +30,9 @@ public sealed class NeteaseMediaResource : NeteaseMusicResource, IChopinPlayback
     public async Task<AudioGraphPlaybackSource?> CreatePlaybackSourceAsync(CancellationToken ctk = default)
     {
         var mediaSource = await _service.CreateMediaSourceAsync(Song, this, ctk).ConfigureAwait(false);
-        return mediaSource is null ? null : new AudioGraphPlaybackSource(mediaSource);
+        return mediaSource is null ? null : new AudioGraphPlaybackSource(mediaSource)
+        {
+            UseNativeMediaPlayer = Level == "dolby"
+        };
     }
 }

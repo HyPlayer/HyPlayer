@@ -598,6 +598,8 @@ public sealed partial class Settings : Page
     {
         if (!_audioPlayer.PlayerCreated)
             AudioOutputStatus.Text = "尚未初始化";
+        else if (_audioPlayer.IsNativePlayback)
+            AudioOutputStatus.Text = "系统 MediaPlayer · 杜比全景声";
         else if (_audioPlayer.IsExclusiveActive)
         {
             var format = _audioPlayer.ExclusiveFloat ? "浮点" : "PCM";

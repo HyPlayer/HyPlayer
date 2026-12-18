@@ -515,14 +515,12 @@ public sealed partial class ExpandedPlayer : Page
         if (_lyricTrackGuard.Holds(_state.NowPlayingProviderItem, Stopwatch.GetTimestamp()))
             return;
 
-        var primaryAudioInputNode = _player.PrimaryAudioInputNode;
-        if (primaryAudioInputNode == null)
+        if (!_player.TryGetPrimaryClock(out var clock, out var position, out var speed))
             return;
 
         var seek = _positionChangedBySeeking;
-        var precisePosition = Math.Max(0, _lyricClock.NextPrecise(primaryAudioInputNode,
-            _player.GetPosition(primaryAudioInputNode).TotalMilliseconds, _player.GlobalPlaybackStatus == PlaybackStatus.Playing,
-            _player.GetSpeed(primaryAudioInputNode), seek));
+        var precisePosition = Math.Max(0, _lyricClock.NextPrecise(clock, position.TotalMilliseconds,
+            _player.GlobalPlaybackStatus == PlaybackStatus.Playing, speed, seek));
         var positionMilliseconds = (long)precisePosition;
         if (positionMilliseconds < view.Context.CurrentLyricTime)
         {
@@ -1216,7 +1214,7 @@ public sealed partial class ExpandedPlayer : Page
             var lyricInfo = _state.LyricInfo;
             var duration = _state.Duration > TimeSpan.Zero
                 ? _state.Duration.TotalMilliseconds
-                : _player.PrimaryAudioInputNode?.Duration.TotalMilliseconds ?? 0;
+                : _player.PrimaryDuration.TotalMilliseconds;
             if (lyricInfo.PureLyricInfo is not HyALRCLyricInfo alrcLyricInfo)
                 _lyricBox.SetLyricLines(LrcConverter.Convert(
                     Utils.ConvertToALRC(lyricInfo.Lyrics, duration),
@@ -1869,7 +1867,8 @@ public sealed partial class ExpandedPlayer : Page
                 manipulationDeltaRotateValue = e.Delta.Rotation;
                 if (manipulationDeltaRotateValue == 0) manipulationDeltaRotateValue = e.Delta.Translation.Y;
                 ImageRotateTransform.Angle += manipulationDeltaRotateValue;
-                _ = _control.SeekAsync(_player.GetPosition(_player.PrimaryAudioInputNode).Add(
+                if (!_player.TryGetPrimaryClock(out _, out var currentPosition, out _)) return;
+                _ = _control.SeekAsync(currentPosition.Add(
                     TimeSpan.FromMilliseconds((int)manipulationDeltaRotateValue) * 100));
                 break;
             case GestureMode.DJ:

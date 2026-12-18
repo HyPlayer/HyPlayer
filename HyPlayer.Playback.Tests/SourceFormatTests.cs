@@ -17,6 +17,53 @@ namespace HyPlayer.Playback.Tests;
 public sealed class SourceFormatTests
 {
     [Test]
+    [NotInParallel]
+    public async Task Native_playback_uses_its_own_clock_and_releases_the_device_for_the_graph()
+    {
+        using var player = new AudioGraphPlayer();
+        await player.InitializePlayer(new AudioGraphAudioSetting { OutputVolume = 0 });
+        player.IsMuted = true;
+        foreach (var native in new[] { false, true, false })
+        {
+            using var data = new InMemoryRandomAccessStream();
+            await data.WriteAsync(Wave(48000, 16, silent: true, seconds: 3).AsBuffer());
+            data.Seek(0);
+            using var source = new AudioGraphPlaybackSource(MediaSource.CreateFromStream(data, "audio/wav"))
+                { UseNativeMediaPlayer = native };
+            await player.ConnectPlaybackSourceAsync(source, new PlaybackOptions { AutoPlay = false });
+            Check(player.IsNativePlayback == native && (player.PrimaryAudioInputNode == null) == native,
+                "Track attached to the wrong output.");
+            Check(player.PrimaryDuration.TotalSeconds > 2 && player.GetConnectedPlaybackSource().Single() == source,
+                "Missing track metadata.");
+            player.SetPlaybackSourceOutputVolume(0.5, source);
+            player.SetPlaybackSourceAudioGain(0.75, source);
+            Check(player.GetPlaybackSourceOutputVolume(source) == 0.5 && player.GetPlaybackSourceAudioGain(source) == 0.75,
+                "Track gain was lost.");
+            player.PlayPlaybackSource(source);
+            player.PlayAll();
+            for (var i = 0; i < 60 && player.GetPlaybackSourcePosition(source).TotalMilliseconds < 100; i++)
+                await Task.Delay(50);
+            Check(player.TryGetPrimaryClock(out _, out var time, out _) && time.TotalMilliseconds >= 100,
+                "Playback clock stalled.");
+            await player.PauseAllAsync(TimeSpan.FromMilliseconds(40)).WaitAsync(TimeSpan.FromSeconds(3));
+            player.PausePlaybackSource(source);
+            player.SeekPlaybackSource(TimeSpan.FromSeconds(2), source);
+            if (native)
+            {
+                var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                player.OnTrackReachesEnd += track => { if (track == source) ended.TrySetResult(); };
+                player.SetUserPlaybackSpeed(1.25, source, true);
+                player.PlayPlaybackSource(source);
+                player.PlayAll();
+                await ended.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            }
+            player.DisconnectPlaybackSource(source);
+            Check(player.ConnectedPlaybackSourceCount == 0 && player.GlobalPlaybackStatus == PlaybackStatus.Closed,
+                "Track was not disconnected.");
+        }
+    }
+
+    [Test]
     public void Rejects_inexact_conversion_and_unsupported_sources()
     {
         Check(new SourceFormat(44100, 1, 16, "PCM").RequiredBits == 0, "Mono requires channel mapping.");
