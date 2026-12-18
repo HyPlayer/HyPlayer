@@ -1,14 +1,10 @@
 using System;
 using System.Diagnostics;
-using System.Net.Http;
-using System.Runtime.InteropServices.WindowsRuntime;
-using System.Threading;
 using System.Threading.Tasks;
+using Windows.ApplicationModel.Core;
 using Windows.Storage.Streams;
-using HyPlayer.Domain.Settings;
-using HyPlayer.Features.LastFM.Services;
-using HyPlayer.Platform.Runtime.Background;
-using HyPlayer.Platform.Tiles;
+using HyPlayer.NeteaseProvider.Models;
+using HyPlayer.Platform.Xaml;
 using HyPlayer.PlayCore.Abstraction.Interfaces.ProvidableItem;
 using HyPlayer.PlayCore.Abstraction.Models;
 using HyPlayer.PlayCore.Abstraction.Models.Resources;
@@ -18,112 +14,80 @@ using HyPlayer.UWP.Chopin.Abstractions.Models;
 
 namespace HyPlayer.Features.Playback.Services;
 
-/// <summary>
-///     播放通知服务 — 负责 SMTC 显示更新、磁贴刷新、封面下载和 Last.FM Scrobble。
-/// </summary>
 public sealed class PlaybackNotificationService : IPlaybackNotificationService
 {
-    private readonly HttpClient _http;
-    private readonly ILastFmService _lastFm;
-    private readonly IPlayer _player;
-    private readonly UISettings _uiSettings;
-    private readonly LastFMSettings _lastFmSettings;
+    private const int CoverPixels = 1024;
     private readonly PlaybackStateService _state;
-    private readonly IBackgroundTaskRunner _taskRunner;
-    private readonly ITileService _tileService;
-    private int _coverRequestVersion;
+    private readonly IPlayer _player;
+    private readonly Func<Action, Task> _dispatch;
 
-    public PlaybackNotificationService(
-        PlaybackStateService state,
-        UISettings uiSettings,
-        LastFMSettings lastFmSettings,
-        HttpClient http,
-        IPlayer player,
-        IBackgroundTaskRunner taskRunner,
-        ITileService tileService,
-        ILastFmService lastFm)
+    public PlaybackNotificationService(PlaybackStateService state, IPlayer player)
+        : this(state, player, action => CoreApplication.MainView.Dispatcher.RunOnUIThreadAsync(action)) { }
+
+    internal PlaybackNotificationService(PlaybackStateService state, IPlayer player, Func<Action, Task> dispatch)
     {
         _state = state;
-        _uiSettings = uiSettings;
-        _lastFmSettings = lastFmSettings;
-        _http = http;
         _player = player;
-        _taskRunner = taskRunner;
-        _tileService = tileService;
-        _lastFm = lastFm;
+        _dispatch = dispatch;
+        _state.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(PlaybackStateService.CoverUri) &&
+                _player is AudioGraphPlayer { SMTCManager: not null } graphPlayer)
+            {
+                try
+                {
+                    graphPlayer.SMTCManager.UpdateThumbnail(CreateThumbnail(_state.CoverUri));
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"SMTC thumbnail update failed: {ex.Message}");
+                }
+            }
+        };
     }
 
-    /// <inheritdoc />
+    internal static RandomAccessStreamReference? CreateThumbnail(Uri? uri) =>
+        uri is null ? null : RandomAccessStreamReference.CreateFromUri(uri);
+
     public async Task OnTrackChangedAsync(SingleSongBase providerItem)
     {
-        if (providerItem == null) return;
-        UpdateSmtcDisplayInfo(providerItem);
-
-        if (!_uiSettings.NoImage)
+        long track;
+        lock (_state.TrackGate)
         {
-            await RefreshCoverAsync(providerItem);
-            UpdateSmtcThumbnail();
-        }
-        else
-        {
-            Interlocked.Increment(ref _coverRequestVersion);
-            _state.CoverStream = null;
-            _state.CoverStreamReference = null;
+            if (providerItem is null || !ReferenceEquals(providerItem, _state.NowPlayingProviderItem)) return;
+            track = ++_state.TrackVersion;
         }
 
-        await _tileService.UpdateTile(providerItem, _uiSettings.NoImage ? null : _state.CoverStream);
-        if (_lastFmSettings.UpdateLastFMNowPlaying)
-            _taskRunner.Forget(_lastFm.UpdateNowPlayingAsync(providerItem), "update Last.FM now playing");
-    }
+        bool IsCurrent() => track == _state.TrackVersion && ReferenceEquals(providerItem, _state.NowPlayingProviderItem);
+        var current = false;
+        await _dispatch(() =>
+        {
+            lock (_state.TrackGate)
+            {
+                if (!IsCurrent()) return;
+                current = true;
+                _state.CoverUri = null;
+                UpdateSmtcDisplayInfo(providerItem);
+            }
+        });
 
-    /// <inheritdoc />
-    public async Task RefreshCoverAsync(SingleSongBase providerItem)
-    {
-        var requestVersion = Interlocked.Increment(ref _coverRequestVersion);
-        InMemoryRandomAccessStream newStream = null;
         try
         {
-            var coverUri = await GetCoverUriAsync(providerItem);
-            if (coverUri is null) return;
-
-            using var response = await _http.GetAsync(coverUri);
-            if (!response.IsSuccessStatusCode) return;
-            if (requestVersion != Volatile.Read(ref _coverRequestVersion)) return;
-
-            // 替换封面流
-            newStream = new InMemoryRandomAccessStream();
-            var bytes = await response.Content.ReadAsByteArrayAsync();
-            var buffer = bytes.AsBuffer();
-            await newStream.WriteAsync(buffer);
-            newStream.Seek(0);
-            if (requestVersion != Volatile.Read(ref _coverRequestVersion))
+            if (!current) return;
+            var uri = await GetCoverUriAsync(providerItem).ConfigureAwait(false);
+            if (uri is null) return;
+            await _dispatch(() =>
             {
-                newStream.Dispose();
-                newStream = null;
-                return;
-            }
-            var newRef = RandomAccessStreamReference.CreateFromStream(newStream);
-
-            _state.CoverStreamReference = newRef;
-            _state.CoverStream = newStream;
-            newStream = null;
+                lock (_state.TrackGate)
+                {
+                    if (IsCurrent()) _state.CoverUri = uri;
+                }
+            });
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
             Debug.WriteLine($"Cover load failed: {ex.Message}");
         }
-        finally
-        {
-            newStream?.Dispose();
-        }
-    }
-
-
-    /// <inheritdoc />
-    public async Task ScrobbleAsync(SingleSongBase providerItem)
-    {
-        if (providerItem == null) return;
-        await _lastFm.ScrobbleAsync(providerItem);
     }
 
     private void UpdateSmtcDisplayInfo(SingleSongBase providerItem)
@@ -149,19 +113,9 @@ public sealed class PlaybackNotificationService : IPlaybackNotificationService
     {
         if (providerItem is not IHasCover coverProvider) return null;
 
-        var coverResult = await coverProvider.GetCoverAsync(new ImageResourceQualityTag(1024, 1024));
+        var coverResult = await coverProvider.GetCoverAsync(new NeteaseImageResourceQualityTag(CoverPixels, CoverPixels));
         if (coverResult is IResourceResultOf<Uri?> nullableUriResult)
             return await nullableUriResult.GetResourceAsync();
-        if (coverResult is IResourceResultOf<Uri> uriResult)
-            return await uriResult.GetResourceAsync();
         return null;
-    }
-
-    private void UpdateSmtcThumbnail()
-    {
-        if (_state.CoverStreamReference is null) return;
-
-        if (_player is AudioGraphPlayer { SMTCManager: not null } graphPlayer)
-            graphPlayer.SMTCManager.UpdateThumbnail(_state.CoverStreamReference);
     }
 }

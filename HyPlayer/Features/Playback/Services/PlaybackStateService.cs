@@ -1,5 +1,5 @@
 using System;
-using Windows.Storage.Streams;
+using System.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using HyPlayer.Domain.Lyrics;
 using HyPlayer.PlayCore.Abstraction.Models.SingleItems;
@@ -39,6 +39,7 @@ public partial class PlaybackStateService : ObservableObject
     [ObservableProperty]
     public partial double Volume { get; set; }
 
+
     /// <summary>当前播放策略 Id (seq/sgl/shf/shn/pfm/ltg)</summary>
     [ObservableProperty]
     public partial string ActiveStrategyId { get; set; } = "seq";
@@ -55,6 +56,9 @@ public partial class PlaybackStateService : ObservableObject
     [ObservableProperty]
     public partial HyLyricInfo LyricInfo { get; set; } = new();
 
+    [ObservableProperty]
+    public partial bool IsLyricPending { get; set; }
+
     /// <summary>当前歌词行索引</summary>
     [ObservableProperty]
     public partial int LyricIndex { get; set; }
@@ -67,6 +71,12 @@ public partial class PlaybackStateService : ObservableObject
     [ObservableProperty]
     public partial string QualityTag { get; set; } = string.Empty;
 
+    [ObservableProperty]
+    public partial bool IsTransitioning { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsLoadingTrack { get; set; }
+
     /// <summary>PlayCore 队列变化版本号，供 UI 刷新队列投影。</summary>
     [ObservableProperty]
     public partial int QueueRevision { get; set; }
@@ -75,40 +85,55 @@ public partial class PlaybackStateService : ObservableObject
     [ObservableProperty]
     public partial bool LastQueueChangeIsShuffleTrigger { get; set; }
 
-    /// <summary>封面流（异步加载，供 UI 观察刷新）。</summary>
     [ObservableProperty]
-    public partial InMemoryRandomAccessStream? CoverStream { get; set; }
+    public partial Uri? CoverUri { get; set; }
 
-    /// <summary>封面流引用（用于 SMTC 等服务层调用，不触发 UI 更新）。</summary>
-    public RandomAccessStreamReference? CoverStreamReference { get; set; }
+    internal readonly Lock TrackGate = new();
+    internal long TrackVersion;
 
     /// <summary>
     ///     Updates the mirrored now-playing state. Provider item is the canonical metadata path.
     /// </summary>
     public void SetNowPlaying(SingleSongBase? providerItem)
     {
-        NowPlayingProviderItem = providerItem;
-        NowPlayingSnapshot = PlaybackCurrentItemSnapshot.FromProvider(providerItem);
+        lock (TrackGate)
+        {
+            if (!ReferenceEquals(NowPlayingProviderItem, providerItem)) TrackVersion++;
+            if (!IsSameSong(NowPlayingProviderItem, providerItem))
+            {
+                Position = TimeSpan.Zero;
+                Duration = TimeSpan.FromMilliseconds(Math.Max(0, providerItem?.Duration ?? 0));
+            }
+
+            NowPlayingProviderItem = providerItem;
+            NowPlayingSnapshot = PlaybackCurrentItemSnapshot.FromProvider(providerItem);
+        }
+    }
+
+    private static bool IsSameSong(SingleSongBase? left, SingleSongBase? right)
+    {
+        return ReferenceEquals(left, right)
+               || (left is not null
+                   && right is not null
+                   && left.ProviderId == right.ProviderId
+                   && left.TypeId == right.TypeId
+                   && left.ActualId == right.ActualId);
     }
 
     /// <summary>Clears mirrored now-playing state and resets the playlist index.</summary>
     public void ClearNowPlaying()
     {
-        SetNowPlaying(null);
-        NowPlayingIndex = -1;
-        CoverStream = null;
-        CoverStreamReference = null;
+        lock (TrackGate)
+        {
+            SetNowPlaying(null);
+            NowPlayingIndex = -1;
+            CoverUri = null;
+        }
     }
 
     public void PublishQueueChanged(bool isShuffleTrigger = false)
     {
         LastQueueChangeIsShuffleTrigger = isShuffleTrigger;
         QueueRevision++;
-    }
-
-    partial void OnCoverStreamChanging(InMemoryRandomAccessStream? value)
-    {
-        if (!ReferenceEquals(CoverStream, value))
-            CoverStream?.Dispose();
     }
 }

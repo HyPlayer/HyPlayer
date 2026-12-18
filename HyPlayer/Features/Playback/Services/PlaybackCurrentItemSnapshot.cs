@@ -15,7 +15,6 @@ public sealed class PlaybackCurrentItemSnapshot
         string artistText,
         string albumName,
         long duration,
-        bool isLocal,
         SingleSongBase? providerItem)
     {
         Name = name;
@@ -23,7 +22,6 @@ public sealed class PlaybackCurrentItemSnapshot
         ArtistText = artistText;
         AlbumName = albumName;
         Duration = duration;
-        IsLocal = isLocal;
         ProviderItem = providerItem;
     }
 
@@ -32,7 +30,6 @@ public sealed class PlaybackCurrentItemSnapshot
     public string ArtistText { get; }
     public string AlbumName { get; }
     public long Duration { get; }
-    public bool IsLocal { get; }
 
     [JsonIgnore] public SingleSongBase? ProviderItem { get; }
 
@@ -47,12 +44,7 @@ public sealed class PlaybackCurrentItemSnapshot
             item.CreatorList is { Count: > 0 } creators ? string.Join("; ", creators) : string.Empty,
             item.Album?.Name ?? string.Empty,
             item.Duration,
-            IsLocalProviderItem(item),
             item);
     }
 
-    private static bool IsLocalProviderItem(SingleSongBase item)
-    {
-        return item.ProviderId is "lcl";
-    }
 }
