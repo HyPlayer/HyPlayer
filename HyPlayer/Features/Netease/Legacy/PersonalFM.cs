@@ -1,10 +1,15 @@
 #region
 
+using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using AsyncAwaitBestPractices;
 using CommunityToolkit.Mvvm.DependencyInjection;
+using HyPlayer.Application.Loading;
+using HyPlayer.Application.Notifications;
 using HyPlayer.Domain.Settings;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.PlayCore.Abstraction;
@@ -32,9 +37,10 @@ internal sealed class PersonalFM
 
     private readonly PlayCoreBase _playCore;
     private readonly PlaybackSettings _playbackSettings;
-    private readonly LastFMSettings _lastFmSettings;
     private readonly IProviderSpecialContainerTypeIds _specialContainerTypeIds;
+    private readonly HashSet<string> _suppliedItemIds = new(StringComparer.Ordinal);
     private bool _isLoadingNextTrack;
+    private bool _ownsQueue;
     private string _previousStrategyId = string.Empty;
 
     private PersonalFM()
@@ -45,24 +51,72 @@ internal sealed class PersonalFM
         _specialContainerTypeIds = Ioc.Default.GetRequiredService<IProviderSpecialContainerTypeIds>();
         _playbackState = Ioc.Default.GetRequiredService<PlaybackStateService>();
         _playbackSettings = Ioc.Default.GetRequiredService<PlaybackSettings>();
-        _lastFmSettings = Ioc.Default.GetRequiredService<LastFMSettings>();
     }
 
     private bool IsActiveSession => ReferenceEquals(_instance, this) && _playbackState.IsInFm;
 
     public static void InitPersonalFM()
     {
+        if (Ioc.Default.GetRequiredService<ILoadEnvironment>().IsLoginPending)
+        {
+            Ioc.Default.GetRequiredService<INotificationService>().ShowMessage("正在登录", "登录完成后即可开始私人 FM");
+            return;
+        }
+
+        if (!Ioc.Default.GetRequiredService<PlaybackRestriction>().Allows(PlaybackRequest.PlayRadio)) return;
         DisposeInstance();
 
         var fm = new PersonalFM();
         _instance = fm;
         fm._previousStrategyId = fm._playbackState.ActiveStrategyId;
-        fm._control.ClearQueueAsync().SafeFireAndForget();
         fm._control.SetPlayModeAsync("pfm").SafeFireAndForget();
         fm._playbackState.ActiveStrategyId = "pfm";
         fm._playbackSettings.ActiveStrategyId = "pfm";
         fm._playbackState.IsInFm = true;
-        fm.LoadNextTrackAsync().SafeFireAndForget();
+        fm._playbackState.PropertyChanged += fm.OnPlaybackStateChanged;
+        fm.StartAsync().SafeFireAndForget();
+    }
+
+    internal static bool IsQueueReplaced(IEnumerable<string?> queueItemIds, IReadOnlySet<string> suppliedItemIds)
+    {
+        return queueItemIds.Any(itemId => itemId is null || !suppliedItemIds.Contains(itemId));
+    }
+
+    private void OnPlaybackStateChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(PlaybackStateService.QueueRevision))
+            LeaveIfQueueReplacedAsync().SafeFireAndForget();
+    }
+
+    private async Task LeaveIfQueueReplacedAsync()
+    {
+        if (!IsActiveSession || !Volatile.Read(ref _ownsQueue))
+            return;
+
+        var queue = await _playCore.GetPlaylistAsync().ConfigureAwait(false);
+        bool replaced;
+        lock (_suppliedItemIds)
+            replaced = IsQueueReplaced(queue.Select(song => song.ItemId), _suppliedItemIds);
+
+        if (replaced && IsActiveSession)
+            DisposeInstance(false);
+    }
+
+    private async Task StartAsync()
+    {
+        var notification = Ioc.Default.GetRequiredService<INotificationService>();
+        try
+        {
+            await _control.ClearQueueAsync().ConfigureAwait(false);
+            Volatile.Write(ref _ownsQueue, true);
+            await LoadNextTrackAsync().ConfigureAwait(false);
+            if (IsActiveSession && (await _playCore.GetPlaylistAsync().ConfigureAwait(false)).Count == 0)
+                notification.ShowMessage("无法开始私人 FM", "没有获取到歌曲，请检查网络与登录状态");
+        }
+        catch (Exception exception)
+        {
+            notification.ShowFailure("无法开始私人 FM", exception);
+        }
     }
 
     public static void ExitFm(bool clearPlaylist = true)
@@ -116,12 +170,18 @@ internal sealed class PersonalFM
     private async Task AppendMoreTracksCoreAsync()
     {
         var currentSong = _playbackState.NowPlayingProviderItem;
-        var songs = _lastFmSettings.UseAiDj && currentSong is not null
+        var songs = _playbackSettings.UseAiDj && currentSong is not null
             ? await LoadAiDjAsync(currentSong).ConfigureAwait(false)
             : await LoadPersonalFmAsync().ConfigureAwait(false);
 
-        if (songs.Count > 0)
-            await _playCore.InsertSongRangeAsync(songs).ConfigureAwait(false);
+        if (songs.Count == 0 || !IsActiveSession)
+            return;
+
+        lock (_suppliedItemIds)
+            foreach (var song in songs)
+                _suppliedItemIds.Add(song.ItemId);
+
+        await _playCore.InsertSongRangeAsync(songs).ConfigureAwait(false);
     }
 
     private static void DisposeInstance(bool clearPlaylist = true)
@@ -129,6 +189,7 @@ internal sealed class PersonalFM
         if (_instance is null)
             return;
 
+        _instance._playbackState.PropertyChanged -= _instance.OnPlaybackStateChanged;
         _instance._playbackState.IsInFm = false;
         if (clearPlaylist)
             _instance._control.ClearQueueAsync().SafeFireAndForget();
