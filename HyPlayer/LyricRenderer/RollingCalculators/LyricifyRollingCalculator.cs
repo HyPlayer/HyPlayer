@@ -8,18 +8,18 @@ namespace HyPlayer.LyricRenderer.RollingCalculators
 {
     internal class LyricifyRollingCalculator : LineRollingCalculator
     {
-        const double duration = 620;
+        private const float DurationMs = 620;
 
-        const double a = 0.882;
-        const double k = 0.836;
-        const double m = 3.08;
-        const double n = 3.14;
+        private const double TransitionPoint = 0.882;
+        private const double TransitionValue = 0.836;
+        private const double StartExponent = 3.08;
+        private const double EndExponent = 3.14;
 
         protected static double f(double x)
         {
-            if (x >= 0 && x <= a)
+            if (x >= 0 && x <= TransitionPoint)
             {
-                return Math.Pow(x / a, m) * k / g(1);
+                return Math.Pow(x / TransitionPoint, StartExponent) * TransitionValue / g(1);
             }
             else
             {
@@ -29,7 +29,7 @@ namespace HyPlayer.LyricRenderer.RollingCalculators
 
         protected static double g(double x)
         {
-            return 1 - Math.Pow((1 - x) * 3 / 4 / (1 - a) + 1.0 / 4, n) * (1 - k);
+            return 1 - Math.Pow((1 - x) * 3 / 4 / (1 - TransitionPoint) + 1.0 / 4, EndExponent) * (1 - TransitionValue);
         }
 
 
@@ -39,15 +39,14 @@ namespace HyPlayer.LyricRenderer.RollingCalculators
             var gap = currentLine.RuntimeIndex - context.CurrentLyricLineIndex;
             if (!(fromY < targetY) && gap >= 0)
             {
-                var theoryDuration = ((float)duration /* * (Math.Log10(Math.Max(gap, 0.9)) + 1)*/);
-                progress = Math.Clamp((context.CurrentLyricTime - context.CurrentKeyframe) / theoryDuration, 0, 1);
+                progress = Math.Clamp((float)(context.PreciseLyricTime - context.CurrentKeyframe) / DurationMs, 0, 1);
                 progress = 1 - progress;
                 progress = (float)f(progress);
                 progress = 1 - progress;
             }
             else
             {
-                progress = Math.Clamp((context.CurrentLyricTime - context.CurrentKeyframe) * 1.0f / 300, 0, 1);
+                progress = Math.Clamp((float)(context.PreciseLyricTime - context.CurrentKeyframe) * 1.0f / 300, 0, 1);
             }
             return fromY + (targetY - fromY) * progress;
         }
