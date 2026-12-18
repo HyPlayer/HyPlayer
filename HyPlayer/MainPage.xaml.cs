@@ -20,6 +20,7 @@ using AsyncAwaitBestPractices;
 using CommunityToolkit.Mvvm.DependencyInjection;
 using CommunityToolkit.WinUI;
 using CommunityToolkit.WinUI.Helpers;
+using HyPlayer.Application.Notifications;
 using HyPlayer.Application.State;
 using HyPlayer.Domain.Settings;
 using HyPlayer.Features.Library;
@@ -27,6 +28,7 @@ using HyPlayer.Features.Playback.Services;
 using HyPlayer.Features.Playlist;
 using HyPlayer.Features.Search;
 using HyPlayer.Features.User;
+using HyPlayer.Platform.Runtime;
 using HyPlayer.Platform.SystemServices;
 using HyPlayer.Platform.Xaml;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
@@ -70,19 +72,11 @@ public sealed partial class MainPage : Page
     {
         Ioc.Default.GetRequiredService<IProviderNetworkConfigurationProvidable>()
             .ConfigureClientNetwork(_apiSettings.RealIp, _apiSettings.UseHttp);
-        if (UISettings.UISound)
-        {
-            ElementSoundPlayer.State = ElementSoundPlayerState.Off;
-            ElementSoundPlayer.SpatialAudioMode = ElementSpatialAudioMode.Off;
-        }
-
         NavigationCacheMode = NavigationCacheMode.Required;
         InitializeComponent();
         MainFrame.Navigate(typeof(BasePage));
         AttachPlayBarAutoHideListener();
         AttachSurfaceStoreListener();
-        UIElement playBarMarginRect = PlayBarMarginBackground?.As<UIElement>();
-        SetPlayBarMarginBlurEffect(playBarMarginRect);
         if (UISettings.DisplayMaintain) Ioc.Default.GetRequiredService<IDisplayKeepAwakeService>().RequestActive();
     }
 
@@ -140,7 +134,8 @@ public sealed partial class MainPage : Page
         if (mode == PlaybackSurfaceMode.Expanded)
             PresentExpandedSurface();
         else
-            RestoreCompactSurface();
+            Ioc.Default.GetRequiredService<HyPlayer.Platform.Runtime.Background.IBackgroundTaskRunner>()
+                .Forget(RestoreCompactSurfaceAsync(), "restore compact player surface");
     }
 
     private void PresentExpandedSurface()
@@ -151,14 +146,28 @@ public sealed partial class MainPage : Page
         ExpandedPlayerPositionOffset.Y = 0;
         ExpandedPlayer.IsHitTestVisible = true;
         ExpandedPlayer.Visibility = Visibility.Visible;
-        EnsureExpandedPlayerFrame();
+        try
+        {
+            EnsureExpandedPlayerFrame();
+        }
+        catch (Exception ex)
+        {
+            ExpandedPlayer.Content = null;
+            ExpandedPlayer.IsHitTestVisible = false;
+            ExpandedPlayer.Visibility = Visibility.Collapsed;
+            Ioc.Default.GetRequiredService<INotificationService>().ShowMessage("无法打开歌词页面", ex.Message);
+            _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal,
+                () => Ioc.Default.GetRequiredService<IPlaybackSurfaceCoordinator>().Collapse());
+            return;
+        }
+
         GridPlayBar.BorderThickness = new Thickness(0);
         MainFrame.Visibility = Visibility.Collapsed;
         GridPlayBarMarginBlur.Visibility = Visibility.Collapsed;
         GridPlayBar.Background = null;
     }
 
-    private async void RestoreCompactSurface()
+    private async Task RestoreCompactSurfaceAsync()
     {
         CancelCollapseTransition();
         var version = _surfaceTransitionVersion;
@@ -168,12 +177,8 @@ public sealed partial class MainPage : Page
             : null;
         _collapseAnimations = animations;
 
-        GridPlayBarMarginBlur.Visibility = Visibility.Visible;
         _shellHost.AppTitleBar?.ReleasePointerCaptures();
         ExpandedPlayer.IsHitTestVisible = false;
-        GridPlayBar.BorderThickness = new Thickness(1);
-        GridPlayBar.Background = Windows.UI.Xaml.Application.Current
-            .Resources["SystemControlAcrylicElementMediumHighBrush"].As<Brush>();
         MainFrame.Visibility = Visibility.Visible;
 
         if (_shellHost.AppTitleBar is { } titleBar)
@@ -182,12 +187,14 @@ public sealed partial class MainPage : Page
             Window.Current.SetTitleBar(dragRegion);
         }
 
-        try
+        ShowCompactPlaybar();
+        HideExpandedPlayer();
+        if (animations != null)
         {
-            if (animations != null)
+            try
             {
                 // Let all SurfaceMode subscribers reveal the PlayBar targets before layout.
-                // Keep the source attached and visible while DWM consumes the queued snapshots:
+                // Keep the source attached while DWM consumes the queued snapshots:
                 // clearing Content here can fail-fast in CVisual::GetWorldTransform.
                 await Dispatcher.RunAsync(CoreDispatcherPriority.Low, () => { });
                 if (version != _surfaceTransitionVersion) return;
@@ -195,25 +202,63 @@ public sealed partial class MainPage : Page
                 if (GridPlayBar.Visibility == Visibility.Visible && PlaybackBar.CanShowCollapseAnimations)
                     await animations.StartAsync();
             }
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Playback collapse transition failed: {ex}");
-        }
-        finally
-        {
-            animations?.Cancel();
-            if (version == _surfaceTransitionVersion && !_surfaceStore.IsExpanded &&
-                ReferenceEquals(ExpandedPlayer.Content, source))
+            catch (Exception ex)
             {
-                _collapseAnimations = null;
-                ExpandedPlayer.Content = null;
-                ExpandedPlayer.Visibility = Visibility.Collapsed;
-                ImageResetPositionAni.Stop();
-                ExpandedPlayerPositionOffset.X = 0;
-                ExpandedPlayerPositionOffset.Y = 0;
+                Debug.WriteLine($"Playback collapse transition failed: {ex}");
+            }
+            finally
+            {
+                animations.Cancel();
             }
         }
+        if (version != _surfaceTransitionVersion || _surfaceStore.IsExpanded ||
+            !ReferenceEquals(ExpandedPlayer.Content, source)) return;
+        _collapseAnimations = null;
+        if (source != null) await WaitForRenderedFrameAsync();
+        ReleaseExpandedPlayer(version, source);
+    }
+
+    private void ShowCompactPlaybar()
+    {
+        GridPlayBarMarginBlur.Visibility = Visibility.Visible;
+        GridPlayBar.BorderThickness = new Thickness(1);
+        GridPlayBar.Background = GetCompactPlayBarBackground();
+        _playBarAutoHide.SecondCounter = 0;
+        _playBarAutoHide.IsVisible = true;
+        ShowBar();
+    }
+
+    private void HideExpandedPlayer()
+    {
+        ExpandedPlayer.Visibility = Visibility.Collapsed;
+        ImageResetPositionAni.Stop();
+        ExpandedPlayerPositionOffset.X = 0;
+        ExpandedPlayerPositionOffset.Y = 0;
+    }
+
+    private void ReleaseExpandedPlayer(int version, ExpandedPlayer? source)
+    {
+        if (version != _surfaceTransitionVersion || _surfaceStore.IsExpanded ||
+            !ReferenceEquals(ExpandedPlayer.Content, source)) return;
+        ExpandedPlayer.Content = null;
+    }
+
+    private static Task WaitForRenderedFrameAsync()
+    {
+        var rendered = new TaskCompletionSource();
+        EventHandler<RenderedEventArgs>? handler = null;
+        handler = (_, _) =>
+        {
+            Windows.UI.Xaml.Media.CompositionTarget.Rendered -= handler;
+            rendered.TrySetResult();
+        };
+        Windows.UI.Xaml.Media.CompositionTarget.Rendered += handler;
+        return Task.WhenAny(rendered.Task, Task.Delay(TimeSpan.FromMilliseconds(250)));
+    }
+
+    private Brush? GetCompactPlayBarBackground()
+    {
+                return Windows.UI.Xaml.Application.Current.Resources["SystemControlAcrylicElementMediumHighBrush"].As<Brush>();
     }
 
     private void CancelCollapseTransition()
@@ -267,15 +312,12 @@ public sealed partial class MainPage : Page
                 if (userLibrary.LikedSongsPlaylist is { ActualId: { Length: > 0 } likedSongs })
                     navigation.Navigate(typeof(SongListDetail), likedSongs);
                 break;
-            case "local":
-                navigation.Navigate(typeof(LocalMusicPage));
-                break;
         }
     }
 
     internal void OnPlaybarVisibilityChanged(bool isActivated)
     {
-        if (!UISettings.AutoHidePlaybar) return;
+        if (!isActivated && !_playBarAutoHide.IsActive) return;
         _ = this.RunOnUIThreadAsync(() =>
         {
             if (isActivated)
@@ -334,158 +376,9 @@ public sealed partial class MainPage : Page
         return Task.CompletedTask;
     }
 
-    private static void SetPlayBarMarginBlurEffect(UIElement sender)
-    {
-        var helper = new LinearGradientBlurVisualHelper(Window.Current.Compositor);
-        ElementCompositionPreview.SetElementChildVisual(sender, helper.RootVisual);
-    }
-
     private void Page_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (e.IsGenerated) return;
         Ioc.Default.GetRequiredService<IPlayBarAutoHideService>().Show();
-    }
-
-    internal class LinearGradientBlurVisualHelper
-    {
-        private const float DefaultMaxBlurAmount = 64f;
-        private readonly ColorStop[][] _colorStops;
-        private readonly Compositor _compositor;
-        private readonly SpriteVisual _rootVisual;
-        private readonly SpriteVisual _tintColorVisual;
-        private readonly SpriteVisual[] _visuals;
-
-        private Color _tintColor;
-
-        public LinearGradientBlurVisualHelper(Compositor compositor)
-        {
-            this._compositor = compositor;
-
-            _tintColor = Color.FromArgb(0, 0, 0, 0);
-
-            var dColor = Color.FromArgb(255, 0, 0, 0);
-            var hColor = Color.FromArgb(0, 0, 0, 0);
-
-            _visuals = new SpriteVisual[8];
-            _colorStops =
-            [
-                [(0f, dColor), (0.125f, hColor)],
-                [(0f, dColor), (0.125f, dColor), (0.25f, hColor)],
-                [(0f, hColor), (0.125f, dColor), (0.25f, dColor), (0.375f, hColor)],
-                [(0.125f, dColor), (0.25f, hColor), (0.375f, dColor), (0.5f, hColor)],
-                [(0.25f, dColor), (0.375f, hColor), (0.5f, dColor), (0.625f, hColor)],
-                [(0.375f, dColor), (0.5f, hColor), (0.625f, dColor), (0.75f, hColor)],
-                [(0.5f, dColor), (0.625f, hColor), (0.75f, dColor), (0.875f, hColor)],
-                [(0.625f, dColor), (0.75f, hColor), (0.875f, dColor), (1, hColor)]
-            ];
-
-            _rootVisual = compositor.CreateSpriteVisual();
-            _rootVisual.RelativeSizeAdjustment = Vector2.One;
-
-            for (var i = 0; i < _visuals.Length; i++)
-            {
-                var blurAmount = DefaultMaxBlurAmount;
-                for (var j = 0; j < i; j++) blurAmount /= 2;
-                _rootVisual.Children.InsertAtTop(_visuals[i] = CreateVisual(compositor, blurAmount, _colorStops[i]));
-            }
-
-            _rootVisual.Children.InsertAtTop(_tintColorVisual = CreateTintColorVisual(compositor, _tintColor));
-        }
-
-        public Visual RootVisual => _rootVisual;
-
-        public Color TintColor
-        {
-            get => _tintColor;
-            set
-            {
-                if (_tintColor != value)
-                {
-                    _tintColor = value;
-                    if (_tintColorVisual.Brush is CompositionLinearGradientBrush brush
-                        && brush.ColorStops.Count == 2)
-                    {
-                        brush.ColorStops[0].Color = value;
-                        brush.ColorStops[1].Color = MakeTransparent(value);
-                    }
-                }
-            }
-        }
-
-        public float MaxBlurAmount
-        {
-            get => DefaultMaxBlurAmount;
-            set
-            {
-                if (DefaultMaxBlurAmount != value)
-                    for (var i = 0; i < _visuals.Length; i++)
-                    {
-                        var blurAmount = DefaultMaxBlurAmount;
-                        for (var j = 0; j < i; j++) blurAmount /= 2;
-                        _visuals[i].Brush.Properties.InsertScalar("BlurEffect.BlurAmount", blurAmount);
-                    }
-            }
-        }
-
-        private static Color MakeTransparent(Color color)
-        {
-            return Color.FromArgb(0, color.R, color.G, color.B);
-        }
-
-        private static SpriteVisual CreateTintColorVisual(Compositor compositor, Color tintColor)
-        {
-            var visual = compositor.CreateSpriteVisual();
-
-            var tintColorBrush = compositor.CreateLinearGradientBrush();
-            tintColorBrush.StartPoint = new Vector2(0, 1);
-            tintColorBrush.EndPoint = new Vector2(0, 0);
-            tintColorBrush.MappingMode = CompositionMappingMode.Relative;
-
-            var color1 = tintColor;
-            var color2 = MakeTransparent(color1);
-
-            tintColorBrush.ColorStops.Add(compositor.CreateColorGradientStop(0f, color1));
-            tintColorBrush.ColorStops.Add(compositor.CreateColorGradientStop(1f, color2));
-
-            visual.Brush = tintColorBrush;
-            visual.RelativeSizeAdjustment = Vector2.One;
-
-            return visual;
-        }
-
-        private static SpriteVisual CreateVisual(Compositor compositor, float blurAmount,
-            params (float offset, Color color)[] stops)
-        {
-            var effect = new AlphaMaskEffect
-            {
-                AlphaMask = new CompositionEffectSourceParameter("mask"),
-                Source = new GaussianBlurEffect
-                {
-                    Name = "BlurEffect",
-                    BlurAmount = blurAmount,
-                    BorderMode = EffectBorderMode.Soft,
-                    Source = new CompositionEffectSourceParameter("source")
-                }
-            };
-            string[] array = ["BlurEffect.BlurAmount"];
-            var brush = compositor.CreateEffectFactory(effect, array).CreateBrush();
-
-            var maskBrush = compositor.CreateLinearGradientBrush();
-
-            maskBrush.StartPoint = new Vector2(0, 1);
-            maskBrush.EndPoint = new Vector2(0, 0);
-            maskBrush.MappingMode = CompositionMappingMode.Relative;
-
-            for (var i = 0; i < stops.Length; i++)
-                maskBrush.ColorStops.Add(compositor.CreateColorGradientStop(stops[i].offset, stops[i].color));
-
-            brush.SetSourceParameter("source", compositor.CreateBackdropBrush());
-            brush.SetSourceParameter("mask", maskBrush);
-
-            var visual = compositor.CreateSpriteVisual();
-            visual.RelativeSizeAdjustment = Vector2.One;
-            visual.Brush = brush;
-            return visual;
-        }
     }
 }

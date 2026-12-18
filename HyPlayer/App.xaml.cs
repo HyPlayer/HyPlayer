@@ -17,20 +17,20 @@ using HyPlayer.Application.Threading;
 using HyPlayer.Composition;
 using HyPlayer.Domain;
 using HyPlayer.Domain.Settings;
-using HyPlayer.Features.History.Services;
-using HyPlayer.Features.LastFM.Services;
+using HyPlayer.Features.ListenTogether;
 using HyPlayer.Features.Lyrics.Effects;
 using HyPlayer.Features.Lyrics.Services;
 using HyPlayer.Features.Playback.Services;
+using HyPlayer.Features.Settings.Services;
 using HyPlayer.Features.Widgets.Services;
 using HyPlayer.Platform.Runtime;
 using HyPlayer.Platform.Runtime.Background;
 using HyPlayer.Platform.Storage;
-using HyPlayer.Platform.Storage.Cache;
 using HyPlayer.PlayCore.Abstraction;
 using HyPlayer.Shell.Playback;
 using HyPlayer.UI.Playback.PlayBar;
 using HyPlayer.UI.TeachingTips;
+using HyPlayer.UWP.Chopin.Abstractions.Models;
 using Kawazu;
 using Microsoft.Gaming.XboxGameBar;
 using WinRT;
@@ -64,7 +64,6 @@ public sealed partial class App : Windows.UI.Xaml.Application
         InitializeComponent();
         InitializeServices();
         InitializeCommonServices();
-        AppDepository.Resolve<IHistoryService>().InitializeHistoryTrack();
         _ = AppDepository.Resolve<IPlaybackMemoryService>().InitializeAsync();
         var uiSettings = AppDepository.Resolve<UISettings>();
         if (uiSettings.ThemeRequest != ThemeRequest.Auto)
@@ -99,9 +98,10 @@ public sealed partial class App : Windows.UI.Xaml.Application
 
     private static async Task InitializeThings()
     {
+        AppDepository.Resolve<IBackgroundTaskRunner>().Forget(
+            Task.Run(() => HyPlayer.Features.Settings.Settings.SystemFonts.Value), "enumerate system fonts");
         try
         {
-            await SimpleCacher.InitializeAsync();
             await AppDepository.Resolve<ILyricRenderSettingsService>().InitializeAsync();
             var sf = await ApplicationData.Current.LocalFolder.TryGetItemAsync("Romaji");
             if (sf != null) AppDepository.Resolve<IKawazuStateService>().Converter = new KawazuConverter(sf.Path);
@@ -111,6 +111,7 @@ public sealed partial class App : Windows.UI.Xaml.Application
             // ignored
         }
 
+        AppDepository.Resolve<IListenTogetherService>();
         if (AppDepository.Resolve<PlaybackSurfaceStore>().IsExpanded)
             AppDepository.Resolve<IBackgroundTaskRunner>().Forget(
                 AppDepository.Resolve<IUIThreadDispatcher>().TryRunAsync(() =>
@@ -128,6 +129,7 @@ public sealed partial class App : Windows.UI.Xaml.Application
             lifecycle.IsInBackground = false;
             lifecycle.NotifyEnteredForeground();
         }
+
     }
 
     private void App_EnteredBackground(object sender, EnteredBackgroundEventArgs e)
@@ -204,26 +206,12 @@ public sealed partial class App : Windows.UI.Xaml.Application
             }
         }
 
-        if (args.Kind == ActivationKind.Protocol)
-        {
-            var launchUri = args?.As<IProtocolActivatedEventArgs>()?.Uri;
-            if (launchUri?.Host == "link.last.fm")
-                AppDepository.Resolve<IBackgroundTaskRunner>().Forget(
-                    AppDepository.Resolve<ILastFmService>()
-                        .CompleteBrowserLoginAsync(launchUri.Query.Replace("?token=", string.Empty)),
-                    "complete Last.FM browser login");
-        }
     }
 
     private void App_UnhandledException(object sender, UnhandledExceptionEventArgs e)
     {
         AppDepository.Resolve<IDiagnosticsStateService>().AddError(e.Exception.ToString());
         e.Handled = true;
-    }
-
-    protected override void OnFileActivated(FileActivatedEventArgs args)
-    {
-        OnLaunchedOrActivatedAsync(args);
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -248,6 +236,7 @@ public sealed partial class App : Windows.UI.Xaml.Application
             Window.Current.Content = _rootFrame;
         }
 
+
         // 直接启动
         if (args is LaunchActivatedEventArgs)
         {
@@ -261,39 +250,6 @@ public sealed partial class App : Windows.UI.Xaml.Application
             {
                 _playbackMemoryRestoreRequested = true;
                 await AppDepository.Resolve<IPlaybackMemoryService>().RestoreAsync();
-            }
-        }
-        // 本地播放
-        else if (args is FileActivatedEventArgs)
-        {
-            var playCore = AppDepository.Resolve<PlayCoreBase>();
-            var localFileImport = AppDepository.Resolve<ILocalFileImportService>();
-            var history = AppDepository.Resolve<IHistoryService>();
-            var playbackMemory = AppDepository.Resolve<IPlaybackMemoryService>();
-            playCore.PlaySourceId = "local";
-            await history.ClearCurrentPlayingListHistoryAsync();
-            await playbackMemory.ClearAsync();
-
-            NavigateToRootPage();
-            Window.Current.Activate();
-            var control = AppDepository.Resolve<IPlaybackControlService>();
-            AppDepository.Resolve<IBackgroundTaskRunner>().Forget(
-                control.InitializeAsync(),
-                "initialize player for file activation");
-            foreach (var storageItem in (args?.As<FileActivatedEventArgs>()).Files)
-            {
-                var file = (StorageFile)storageItem;
-                await localFileImport.RegisterFutureAccessAsync(file);
-                var item = await localFileImport.LoadStorageFileAsync(file);
-                await playCore.InsertSongAsync(item);
-            }
-
-            playCore.PlaySourceId = "local";
-            if ((await playCore.GetPlaylistAsync()).Count > 0)
-            {
-                await playCore.MovePointerToIndexAsync(0);
-                if (playCore.CurrentSong is { } song)
-                    await control.LoadAndPlayAsync(song, removeCurrentSongs: false);
             }
         }
     }
@@ -323,8 +279,15 @@ public sealed partial class App : Windows.UI.Xaml.Application
     private async void OnSuspending(object sender, SuspendingEventArgs e)
     {
         var deferral = e.SuspendingOperation.GetDeferral();
-        await AppDepository.Resolve<IPlaybackMemoryService>().SaveNowAsync();
-        AppDepository.Resolve<IGameBarWidgetService>().Widget?.Close();
-        deferral.Complete();
+        try
+        {
+            await AppDepository.Resolve<IPlaybackMemoryService>().SaveNowAsync();
+            AppDepository.Resolve<IGameBarWidgetService>().Widget?.Close();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Application suspension cleanup failed: {ex}");
+        }
+        finally { deferral.Complete(); }
     }
 }

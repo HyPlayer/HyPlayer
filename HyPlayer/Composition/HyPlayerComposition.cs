@@ -4,32 +4,37 @@ using Depository.Abstraction.Interfaces;
 using Depository.Abstraction.Interfaces.NotificationHub;
 using Depository.Extensions;
 using HyPlayer.Application.Diagnostics;
+using HyPlayer.Application.Loading;
 using HyPlayer.Application.Notifications;
 using HyPlayer.Application.State;
 using HyPlayer.Application.Threading;
+using HyPlayer.Application.Sharing;
 using HyPlayer.Classes;
 using HyPlayer.Domain.Settings;
 using HyPlayer.Features.Account.Services;
 using HyPlayer.Features.Downloads.Services;
-using HyPlayer.Features.History.Services;
-using HyPlayer.Features.LastFM.Services;
 using HyPlayer.Features.Lyrics.Effects;
 using HyPlayer.Features.Lyrics.Services;
+using HyPlayer.Features.Lyrics.Services.ThirdParty;
+using HyPlayer.Features.ListenTogether;
 using HyPlayer.Features.Playback.QueueProviders;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.Features.Playback.Transitions;
+using HyPlayer.Features.Radio.Services;
+using HyPlayer.Features.Settings.Services;
 using HyPlayer.Features.Widgets.Services;
+using HyPlayer.Platform.Network;
 using HyPlayer.Platform.Playback.AudioServices;
-using HyPlayer.Platform.Playback.LocalProvider;
+using HyPlayer.Platform.Playback.MediaSources;
 using HyPlayer.Platform.Runtime;
 using HyPlayer.Platform.Runtime.Background;
 using HyPlayer.Platform.Storage;
 using HyPlayer.Platform.SystemServices;
-using HyPlayer.Platform.Tiles;
 using HyPlayer.Platform.Xaml;
 using HyPlayer.PlayCore;
 using HyPlayer.PlayCore.Abstraction;
 using HyPlayer.PlayCore.Abstraction.Interfaces.AudioServices;
+using HyPlayer.PlayCore.Abstraction.Interfaces.Playback;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
 using HyPlayer.PlayCore.Abstraction.Models.Notifications;
 using HyPlayer.PlayCore.PlayListControllers;
@@ -45,8 +50,6 @@ using HyPlayer.UI.Playback.PlayBar;
 using HyPlayer.UI.TeachingTips;
 using HyPlayer.UWP.Chopin.Abstractions.Interfaces;
 using HyPlayer.UWP.Chopin.Abstractions.Models;
-using LiteFM;
-using LiteFM.Abstractions;
 using AlbumPageViewModel = HyPlayer.Features.Album.AlbumPageViewModel;
 using ArtistPageViewModel = HyPlayer.Features.Artist.ArtistPageViewModel;
 using FavoriteViewModel = HyPlayer.Features.Library.FavoriteViewModel;
@@ -64,9 +67,7 @@ internal static class HyPlayerComposition
         var uiSettings = new UISettings();
         var apiSettings = new ApiSettings();
         var lyricSettings = new LyricSettings();
-        var lastFmSettings = new LastFMSettings();
         var downloadSettings = new DownloadSettings();
-        var localLibrarySettings = new LocalLibrarySettings(downloadSettings);
         // The legacy settings page still exposes its bindings through XamlHelpers.Setting.
         // Keep the facade registered while the split settings services are used by new code.
         var legacySettings = new Setting();
@@ -75,13 +76,14 @@ internal static class HyPlayerComposition
         depository.AddSingleton<UISettings>(uiSettings);
         depository.AddSingleton<ApiSettings>(apiSettings);
         depository.AddSingleton<LyricSettings>(lyricSettings);
-        depository.AddSingleton<LastFMSettings>(lastFmSettings);
         depository.AddSingleton<DownloadSettings>(downloadSettings);
-        depository.AddSingleton<LocalLibrarySettings>(localLibrarySettings);
         depository.AddSingleton<Setting>(legacySettings);
 
         var neteaseProvider = new NeteaseProvider.NeteaseProvider();
-        var client = neteaseProvider.ConfigureHttpClient(apiSettings.EnableProxy);
+        neteaseProvider.ConfigureHttpClient(apiSettings.EnableProxy);
+        var client = new HttpClient(NeteaseApi.NeteaseCloudMusicApiHandler.HttpClientHandler);
+        neteaseProvider.Handler.HttpClient = client;
+        PodcastListApi.Register(neteaseProvider.Handler.Option);
 
         ConfigureProviders(depository, neteaseProvider, client);
         ConfigurePlayCore(depository);
@@ -103,8 +105,6 @@ internal static class HyPlayerComposition
         depository.AddSingleton<IAuthenticationProvidable>(neteaseProvider);
         depository.AddSingleton<IQrAuthenticationProvidable>(neteaseProvider);
         depository.AddSingleton<ISearchSuggestionProvidable>(neteaseProvider);
-        depository.AddSingleton<ICommentProvidable>(neteaseProvider);
-        depository.AddSingleton<IProvidableItemCommentProvidable>(neteaseProvider);
         depository.AddSingleton<IProvableItemLikable>(neteaseProvider);
         depository.AddSingleton<ILyricProvidable>(neteaseProvider);
         depository.AddSingleton<IMusicResourceProvidable>(neteaseProvider);
@@ -124,17 +124,12 @@ internal static class HyPlayerComposition
         depository.AddSingleton<IUserLibraryNavigationProvidable>(neteaseProvider);
         depository.AddSingleton<IProviderSpecialContainerTypeIds>(neteaseProvider);
         depository.AddSingleton<IResourceQualityTagProvidable>(neteaseProvider);
-        depository.AddSingleton<IRichMediaProvidable>(neteaseProvider);
+        depository.AddSingleton<IListenTogetherProvidable>(neteaseProvider);
+        depository.AddSingleton<IListenTogetherSyncProvidable>(neteaseProvider);
+        depository.AddSingleton<IMultiListenTogetherProvidable>(neteaseProvider);
+        depository.AddSingleton<NeteaseSongUrlResolver>();
+        depository.AddSingleton<MediaSourceService>();
 
-        var localProvider = new LocalProvider();
-        depository.AddSingleton<LocalProvider>(localProvider);
-        depository.AddSingleton<ProviderBase>(localProvider);
-        depository.AddSingleton<IMusicResourceProvidable>(localProvider);
-
-        depository.AddSingleton<LastFMClient>(
-            new LastFMClient(
-                new LastFMOptions { ApiKey = LastFMConstants.ApiKey, ApiSecret = LastFMConstants.Secret },
-                client));
         depository.AddSingleton<AudioGraphPlayer>();
         depository.Add(
             typeof(IPlayer),
@@ -146,6 +141,16 @@ internal static class HyPlayerComposition
     private static void ConfigurePlayCore(IDepository depository)
     {
         depository.AddSingleton<INotificationHub, PlayCoreNotificationHub>();
+        depository.Add(
+            typeof(IPlaybackQualitySelector),
+            typeof(MediaSourceService),
+            DependencyLifetime.Singleton,
+            implementationFactory: dep => dep.Resolve<MediaSourceService>());
+        depository.Add(
+            typeof(IPlaybackResourceResolver),
+            typeof(MediaSourceService),
+            DependencyLifetime.Singleton,
+            implementationFactory: dep => dep.Resolve<MediaSourceService>());
         depository.AddSingleton<DefaultPlayListManager>();
         depository.Add(
             typeof(PlayListManagerBase),
@@ -211,11 +216,6 @@ internal static class HyPlayerComposition
             DependencyLifetime.Singleton,
             implementationFactory: dep => dep.Resolve<ChopinAudioService>());
         depository.Add(
-            typeof(IPlaybackSpeedChangeable.IPlaybackRateChangeableService),
-            typeof(ChopinAudioService),
-            DependencyLifetime.Singleton,
-            implementationFactory: dep => dep.Resolve<ChopinAudioService>());
-        depository.Add(
             typeof(IPreparedAudioTicketService),
             typeof(ChopinAudioService),
             DependencyLifetime.Singleton,
@@ -230,16 +230,20 @@ internal static class HyPlayerComposition
     private static void ConfigurePlaybackServices(IDepository depository)
     {
         depository.AddSingleton<PlaybackStateService>();
+        depository.AddSingleton<PlaybackRestriction>();
         depository.AddSingleton<IQueueSourceProvider, PlaylistQueueSourceProvider>();
         depository.AddSingleton<IQueueSourceProvider, AlbumQueueSourceProvider>();
         depository.AddSingleton<IQueueSourceProvider, RadioQueueSourceProvider>();
         depository.AddSingleton<IQueueSourceProvider, DailyRecommendQueueSourceProvider>();
         depository.AddSingleton<IQueueSourceProvider, SingerHotQueueSourceProvider>();
+        depository.AddSingleton<IQueueSourceProvider, ArtistSongsQueueSourceProvider>();
         depository.AddSingleton<IQueueSourceProvider, SingleSongQueueSourceProvider>();
-        depository.AddSingleton<ILocalFileImportService, LocalFileImportService>();
         depository.AddSingleton<ITrackTransition, DirectTransition>();
         depository.AddSingleton<ITrackTransition, GaplessTransition>();
         depository.AddSingleton<ITrackTransition, CrossFadeTransition>();
+        depository.AddSingleton<ITrackTransition, FadeTransition>();
+        depository.AddSingleton<IListenTogetherPrompt, ListenTogetherPrompt>();
+        depository.AddSingleton<IListenTogetherService, ListenTogetherService>();
         depository.AddSingleton<IPlaybackControlService, PlaybackControlService>();
         depository.Add(
             typeof(INotificationSubscriber<PlaybackRequestFailedNotification>),
@@ -264,6 +268,7 @@ internal static class HyPlayerComposition
             DependencyLifetime.Singleton,
             implementationFactory: dep => dep.Resolve<PlayCoreStateSynchronizer>());
         depository.AddSingleton<ISongListQueueBuilder, SongListQueueBuilder>();
+        depository.AddSingleton<LyricSourcePreferences>();
         depository.AddSingleton<ILyricService, LyricService>();
         depository.AddSingleton<IPlaybackNotificationService, PlaybackNotificationService>();
         depository.AddSingleton<IPlaybackMemoryService, PlaybackMemoryService>();
@@ -271,6 +276,7 @@ internal static class HyPlayerComposition
 
     private static void ConfigureApplicationServices(IDepository depository)
     {
+        depository.AddSingleton<ShareRequestState>();
         depository.AddSingleton<IBackgroundTaskRunner, BackgroundTaskRunner>();
         depository.AddSingleton<IAuthSessionStore, AuthSessionStore>();
         depository.AddSingleton<IAuthService, AuthService>();
@@ -280,7 +286,6 @@ internal static class HyPlayerComposition
         depository.AddSingleton<INotificationService, NotificationService>();
         depository.AddSingleton<IAppLifecycleStateService, AppLifecycleStateService>();
         depository.AddSingleton<IUserLibraryStateService, UserLibraryStateService>();
-        depository.AddSingleton<IHistoryService, HistoryService>();
         depository.AddSingleton<IDownloadService, DownloadService>();
         depository.AddSingleton<IDisplayKeepAwakeService, DisplayKeepAwakeService>();
         depository.AddSingleton<IKawazuStateService, KawazuStateService>();
@@ -290,8 +295,7 @@ internal static class HyPlayerComposition
         depository.AddSingleton<ITeachingTipService, TeachingTipService>();
         depository.AddSingleton<IPlayBarAutoHideService, PlayBarAutoHideService>();
         depository.AddSingleton<IPlaylistCollectionChangeNotifier, PlaylistCollectionChangeNotifier>();
-        depository.AddSingleton<ILastFmService, LastFmService>();
-        depository.AddSingleton<ITileService, TileService>();
+        depository.AddSingleton<IPodcastLibraryService, PodcastLibraryService>();
         depository.AddSingleton<ILyricRenderSettingsService, LyricRenderSettingsService>();
     }
 
@@ -299,6 +303,7 @@ internal static class HyPlayerComposition
     {
         depository.AddSingleton<NavigationShellViewModel>();
         depository.AddSingleton<IShellHostStateService, ShellHostStateService>();
+        depository.AddSingleton<ILoadEnvironment, ShellLoadEnvironment>();
         depository.AddSingleton<PlaybackSurfaceStore>();
         depository.AddSingleton<PlaybackShellStateMachine>();
         depository.AddSingleton<IPlaybackSurfaceCoordinator, PlaybackSurfaceCoordinator>();

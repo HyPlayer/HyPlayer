@@ -113,18 +113,6 @@
 					</uap3:Properties>
 				</uap3:AppExtension>
 			</uap3:Extension>
-                <uap:Extension Category="windows.fileTypeAssociation">
-                    <uap:FileTypeAssociation Name=".txt">
-                        <uap:SupportedFileTypes>
-                            <uap:FileType>.mp3</uap:FileType>
-                            <uap:FileType>.flac</uap:FileType>
-                            <uap:FileType>.wav</uap:FileType>
-                            <uap:FileType>.ncm</uap:FileType>
-                        </uap:SupportedFileTypes>
-                        <uap:DisplayName>HyPlayer</uap:DisplayName>
-                        <uap:InfoTip>使用 HyPlayer 来打开本地文件</uap:InfoTip>
-                    </uap:FileTypeAssociation>
-                </uap:Extension>
                 <uap:Extension Category="windows.mediaPlayback">
                     <uap:MediaPlayback>
                         <uap:Codec Name="flac"/>
@@ -132,12 +120,6 @@
                         <uap:Codec Name="H.264"/>
                         <uap:Codec Name="lpcm"/>
                     </uap:MediaPlayback>
-                </uap:Extension>
-                <uap:Extension Category="windows.protocol">
-                    <uap:Protocol Name="hyplayer" ReturnResults="none">
-                        <uap:Logo>Assets\icon.png</uap:Logo>
-                        <uap:DisplayName>HyPlayer</uap:DisplayName>
-                    </uap:Protocol>
                 </uap:Extension>
             </Extensions>
         </Application>
