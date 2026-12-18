@@ -187,7 +187,9 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
 
         await _control.LoadAndPlayAsync(currentSong, false, false).ConfigureAwait(false);
         await _playCore.MovePointerToIndexAsync(index).ConfigureAwait(false);
-        if (GetRestorableQualityTag(memory, currentSong, _playbackSettings.AudioRate) is { } qualityTag)
+        // Atmos availability can change independently of the ordinary quality setting.
+        if (!_playbackSettings.PreferDolbyAtmos && memory.QualityTag != "dolby" &&
+            GetRestorableQualityTag(memory, currentSong, _playbackSettings.AudioRate) is { } qualityTag)
         {
             _qualityItem = memory.CurrentItem;
             _qualityTag = qualityTag;

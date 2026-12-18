@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using HyPlayer.NeteaseProvider.Models;
 using HyPlayer.Platform.Playback.AudioServices;
+using HyPlayer.PlayCore.Abstraction.Models.Resources;
 using HyPlayer.PlayCore.Abstraction.Models.SingleItems;
 using HyPlayer.UWP.Chopin.Abstractions.Models;
 
@@ -22,11 +23,16 @@ public sealed class NeteaseMediaResource : NeteaseMusicResource, IChopinPlayback
 
     public string RequestedLevel { get; init; } = string.Empty;
 
+    public Func<CancellationToken, Task<MusicResourceBase?>>? ResolveFallbackAsync { get; init; }
+
     public double? SuggestedVolume => null;
 
     public async Task<AudioGraphPlaybackSource?> CreatePlaybackSourceAsync(CancellationToken ctk = default)
     {
         var mediaSource = await _service.CreateMediaSourceAsync(Song, this, ctk).ConfigureAwait(false);
-        return mediaSource is null ? null : new AudioGraphPlaybackSource(mediaSource);
+        return mediaSource is null ? null : new AudioGraphPlaybackSource(mediaSource)
+        {
+            UseNativeMediaPlayer = Level == "dolby"
+        };
     }
 }

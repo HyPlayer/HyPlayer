@@ -106,6 +106,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             {
                 if (_outputNode == null) return;
                 _muted = value;
+                if (_native is { } native) native.Player.IsMuted = value;
                 ApplyMasterGain();
                 _output.SetMuted(value || _volume == 0);
                 NotifyOutputChanged();
@@ -141,7 +142,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             }
         }
 
-        public int ConnectedPlaybackSourceCount => _audioInputNodes.Count;
+        public int ConnectedPlaybackSourceCount => IsNativePlayback ? 1 : _audioInputNodes.Count;
         public ISMTCManager SMTCManager { get; set; }
         public bool AutoUpdateSmtcTimeline
         {
@@ -165,7 +166,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         {
             ThrowExceptionIfDisposed();
             if (playbackSource is not AudioGraphPlaybackSource source
-                || !_audioInputNodes.ContainsKey(source))
+                || (NativeFor(source) == null && !_audioInputNodes.ContainsKey(source)))
                 throw new ArgumentException("PlaybackSource is not connected.", nameof(playbackSource));
 
             PrimaryPlaybackSource = source;
@@ -674,13 +675,15 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                 if (audioGraphSetting.MatchRate && ConnectedPlaybackSourceCount > 1)
                     throw new InvalidOperationException("请在混音结束后切换跟随音源采样率。");
                 SourceFormat format = default;
-                if (audioGraphSetting.MatchRate && _primaryPlaybackSource is { } current)
+                if (!IsNativePlayback && audioGraphSetting.MatchRate && _primaryPlaybackSource is { } current)
                 {
                     if (current.Format.Rate == 0 && PrimaryAudioInputNode is { } node)
                         current.Format = SourceFormat.From(node.EncodingProperties);
                     format = current.Format;
                 }
                 await RebuildGraphAsync(audioGraphSetting, format);
+                if (_native is { } native)
+                    native.Player.AudioDevice = (await audioGraphSetting.GetAudioGraphSettingsAsync()).PrimaryRenderDevice;
             }
             finally
             {
@@ -866,7 +869,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                 {
                     oldOutput.Dispose();
                     oldPlayer.Dispose();
-                    if (GlobalPlaybackStatus == PlaybackStatus.Playing) newOutput.Start();
+                    if (!IsNativePlayback && GlobalPlaybackStatus == PlaybackStatus.Playing) newOutput.Start();
                 }
                 else
                 {
@@ -891,7 +894,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                     newOutput?.Dispose();
                     newFrameOutputNode?.Dispose();
                     newPlayer?.Dispose();
-                    if (GlobalPlaybackStatus == PlaybackStatus.Playing) oldOutput.Start();
+                    if (!IsNativePlayback && GlobalPlaybackStatus == PlaybackStatus.Playing) oldOutput.Start();
                 }
                 _positionTimer.Start();
             }
@@ -935,6 +938,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                 _positionTimer?.Dispose();
             }
 
+            DisconnectNative();
             var player = _defaultPlayer;
             _output?.Dispose();
             CancelAllRamps();
@@ -1020,6 +1024,13 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
 
             var wasPlaying = GlobalPlaybackStatus == PlaybackStatus.Playing;
             Interlocked.Increment(ref _transportVersion);
+            if (_native is { } native)
+            {
+                if (native.Source.PlaybackStatus == PlaybackStatus.Playing && !wasPlaying)
+                    native.Player.Play();
+                UpdateGlobalPlaybackStatus(PlaybackStatus.Playing);
+                return;
+            }
             if (fadeIn > TimeSpan.Zero && !_output.Direct)
                 _ = RampMasterAsync(wasPlaying ? _masterFade : 0, 1, fadeIn);
             else if (!wasPlaying || IsMasterFadingOut())
@@ -1036,7 +1047,9 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             if (_defaultPlayer == null) return;
 
             Interlocked.Increment(ref _transportVersion);
-            if (GlobalPlaybackStatus != PlaybackStatus.Paused)
+            if (_native is { } native)
+                native.Player.Pause();
+            else if (GlobalPlaybackStatus != PlaybackStatus.Paused)
                 _output.Stop();
             CancelMasterRamp(1);
             UpdateGlobalPlaybackStatus(PlaybackStatus.Paused);
@@ -1046,7 +1059,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         {
             ThrowExceptionIfDisposed();
             if (_defaultPlayer == null || GlobalPlaybackStatus != PlaybackStatus.Playing) return;
-            if (fadeOut <= TimeSpan.Zero || _output.Direct)
+            if (IsNativePlayback || fadeOut <= TimeSpan.Zero || _output.Direct)
             {
                 PauseAll();
                 return;
@@ -1061,9 +1074,15 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public void PlayPlaybackSource(IPlaybackSource playbackSource)
         {
             ThrowExceptionIfDisposed();
-            var node = GetAudioInputNodeOrThrow(playbackSource);
-
-            Route((AudioGraphPlaybackSource)playbackSource, node, n => n.Start(), v => v.Play(), r => r.Playing = true);
+            if (NativeFor(playbackSource) is { } native)
+            {
+                if (GlobalPlaybackStatus == PlaybackStatus.Playing) native.Player.Play();
+            }
+            else
+            {
+                var node = GetAudioInputNodeOrThrow(playbackSource);
+                Route((AudioGraphPlaybackSource)playbackSource, node, n => n.Start(), v => v.Play(), r => r.Playing = true);
+            }
             if (playbackSource is AudioGraphPlaybackSource source)
             {
                 source.PlaybackStatus = PlaybackStatus.Playing;
@@ -1074,9 +1093,15 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public void PausePlaybackSource(IPlaybackSource playbackSource)
         {
             ThrowExceptionIfDisposed();
-            var node = GetAudioInputNodeOrThrow(playbackSource);
-
-            Route((AudioGraphPlaybackSource)playbackSource, node, n => n.Stop(), v => v.Pause(), r => r.Playing = false);
+            if (NativeFor(playbackSource) is { } native)
+            {
+                if (GlobalPlaybackStatus == PlaybackStatus.Playing) native.Player.Pause();
+            }
+            else
+            {
+                var node = GetAudioInputNodeOrThrow(playbackSource);
+                Route((AudioGraphPlaybackSource)playbackSource, node, n => n.Stop(), v => v.Pause(), r => r.Playing = false);
+            }
             if (playbackSource is AudioGraphPlaybackSource source)
             {
                 source.PlaybackStatus = PlaybackStatus.Paused;
@@ -1087,7 +1112,6 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public void SeekPlaybackSource(TimeSpan target, IPlaybackSource playbackSource)
         {
             ThrowExceptionIfDisposed();
-            var node = GetAudioInputNodeOrThrow(playbackSource);
             var source = playbackSource as AudioGraphPlaybackSource;
             // 确保不超过音频源时长
             if (source?.PlaybackSource?.Duration != null)
@@ -1096,24 +1120,32 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                 target = TimeSpan.FromMilliseconds(value);
             }
 
-            void Seek() => Route(source, node, n => n.Seek(target), v => v.Seek(target), r => r.Position = target);
-            if (ReferenceEquals(playbackSource, PrimaryPlaybackSource)) _output.Seek(Seek);
-            else Seek();
+            if (NativeFor(playbackSource) is { } native)
+            {
+                var session = native.Player.PlaybackSession;
+                if (!session.CanSeek) return;
+                session.Position = target < TimeSpan.Zero ? TimeSpan.Zero : target;
+            }
+            else
+            {
+                var node = GetAudioInputNodeOrThrow(playbackSource);
+                void Seek() => Route(source, node, n => n.Seek(target), v => v.Seek(target), r => r.Position = target);
+                if (ReferenceEquals(playbackSource, PrimaryPlaybackSource)) _output.Seek(Seek);
+                else Seek();
+            }
             if (!ReferenceEquals(playbackSource, PrimaryPlaybackSource))
                 return;
 
             _lastPosition = target;
             if (GlobalPlaybackStatus is not PlaybackStatus.Playing)
                 OnIdlePositionChanged?.Invoke(target);
-            PublishTimeline(target, SafeDuration(node));
+            PublishTimeline(target, PrimaryDuration);
         }
 
         public void UpdateSmtcTimeline()
         {
-            if (_disposedValue || _primaryPlaybackSource is not { } source ||
-                !_audioInputNodes.TryGetValue(source, out var track)) return;
-
-            PublishTimeline(PositionOf(source, track), SafeDuration(track));
+            if (!_disposedValue && TryGetPrimaryClock(out _, out var position, out _))
+                PublishTimeline(position, PrimaryDuration);
         }
 
         private void PublishTimeline(TimeSpan position, TimeSpan duration)
@@ -1150,6 +1182,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             {
                 var muteChanged = (_volume == 0) != (volume == 0);
                 _volume = volume;
+                _native?.ApplyVolume(volume, _muted);
                 ApplyMasterGain();
                 if (muteChanged)
                 {
@@ -1170,6 +1203,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public double GetPlaybackSourceOutputVolume(IPlaybackSource playbackSource)
         {
             ThrowExceptionIfDisposed();
+            if (NativeFor(playbackSource) is { } native) return native.Volume;
             GetAudioInputNodeOrThrow(playbackSource);
             return _playbackSourceGainStates.TryGetValue((AudioGraphPlaybackSource)playbackSource, out var state)
                 ? state.GetVolume()
@@ -1182,6 +1216,11 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             if (double.IsNaN(target) || double.IsInfinity(target) || target < 0)
                 throw new ArgumentOutOfRangeException(nameof(target));
 
+            if (NativeFor(playbackSource) is { } native)
+            {
+                SetPlaybackSourceOutputVolume(target, playbackSource);
+                return Task.FromResult(true);
+            }
             var bus = GetVoiceBusOrThrow(playbackSource);
             var source = (AudioGraphPlaybackSource)playbackSource;
             if (!_playbackSourceGainStates.TryGetValue(source, out var state))
@@ -1308,6 +1347,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public double GetPlaybackSourceAudioGain(IPlaybackSource playbackSource)
         {
             ThrowExceptionIfDisposed();
+            if (NativeFor(playbackSource) is { } native) return native.Gain;
             GetAudioInputNodeOrThrow(playbackSource);
             return _playbackSourceGainStates.TryGetValue((AudioGraphPlaybackSource)playbackSource, out var state)
                 ? state.GetAudioGain()
@@ -1317,6 +1357,11 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public void SetPlaybackSourceSpeed(double speed, IPlaybackSource playbackSource)
         {
             ThrowExceptionIfDisposed();
+            if (NativeFor(playbackSource) is { } native)
+            {
+                native.Player.PlaybackSession.PlaybackRate = speed;
+                return;
+            }
             if (_output?.Direct == true) return;
             var node = GetAudioInputNodeOrThrow(playbackSource);
             Route((AudioGraphPlaybackSource)playbackSource, node, n => n.PlaybackSpeedFactor = speed,
@@ -1326,6 +1371,11 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public void SetUserPlaybackSpeed(double speed, IPlaybackSource playbackSource, bool preservePitch)
         {
             ThrowExceptionIfDisposed();
+            if (NativeFor(playbackSource) is { } native)
+            {
+                native.Player.PlaybackSession.PlaybackRate = speed;
+                return;
+            }
             if (_output?.Direct == true) return;
             var node = GetAudioInputNodeOrThrow(playbackSource);
             var source = (AudioGraphPlaybackSource)playbackSource;
@@ -1434,6 +1484,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public double GetPlaybackSourceSpeed(IPlaybackSource playbackSource)
         {
             ThrowExceptionIfDisposed();
+            if (NativeFor(playbackSource) is { } native) return native.Player.PlaybackSession.PlaybackRate;
             var node = GetAudioInputNodeOrThrow(playbackSource);
             return SpeedOf((AudioGraphPlaybackSource)playbackSource, node);
         }
@@ -1441,6 +1492,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public TimeSpan GetPlaybackSourcePosition(IPlaybackSource playbackSource)
         {
             ThrowExceptionIfDisposed();
+            if (NativeFor(playbackSource) is { } native) return native.Player.PlaybackSession.Position;
             var node = GetAudioInputNodeOrThrow(playbackSource);
             return PositionOf((AudioGraphPlaybackSource)playbackSource, node);
         }
@@ -1586,6 +1638,8 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         private async Task ConnectPlaybackSourceCoreAsync(AudioGraphPlaybackSource source, PlaybackOptions options, CancellationToken cancellationToken)
         {
             // 检查是否已连接
+            if (IsNativePlayback || (source.UseNativeMediaPlayer && !_audioInputNodes.IsEmpty))
+                throw new InvalidOperationException("Native media playback requires a single track.");
             if (_audioInputNodes.ContainsKey(source))
                 throw new ArgumentException("PlaybackSource has been connected to the player.");
 
@@ -1595,6 +1649,12 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             if (source.PlaybackSource == null)
                 await source.CreatePlaybackSource();
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (source.UseNativeMediaPlayer)
+            {
+                await ConnectNativeAsync(source, options, cancellationToken);
+                return;
+            }
 
             if (_audioSettings.MatchRate)
             {
@@ -1712,6 +1772,13 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             if (playbackSource is not AudioGraphPlaybackSource source)
                 throw new ArgumentException("PlaybackSource is not AudioGraphPlaybackSource.");
 
+            if (NativeFor(source) != null)
+            {
+                DisconnectNative();
+                PrimaryPlaybackSource = null;
+                UpdateGlobalPlaybackStatus(PlaybackStatus.Closed);
+                return;
+            }
             if (!_audioInputNodes.TryGetValue(source, out MediaSourceAudioInputNode node)) return;
 
             CancelRamp(source);
@@ -1754,6 +1821,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public void RemoveAllPlaybackSource()
         {
             ThrowExceptionIfDisposed();
+            DisconnectNative();
             CancelAllRamps();
             if (_output.Renderer != null) _output.Stop();
             foreach (var source in _audioInputNodes)
@@ -1994,7 +2062,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         public List<AudioGraphPlaybackSource> GetConnectedPlaybackSource()
         {
             ThrowExceptionIfDisposed();
-            return _audioInputNodes.Keys.ToList();
+            return _native is { } native ? [native.Source] : _audioInputNodes.Keys.ToList();
         }
 
         public MediaSourceAudioInputNode GetAudioInputNode(AudioGraphPlaybackSource playbackSource)
@@ -2030,18 +2098,14 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         {
             if (PrimaryPlaybackSource is null || GlobalPlaybackStatus is PlaybackStatus.Paused) return;
 
-            var source = PrimaryPlaybackSource as AudioGraphPlaybackSource;
-            if (!_audioInputNodes.TryGetValue(source, out var track)) return;
+            if (!TryGetPrimaryClock(out _, out var position, out _) || position == _lastPosition) return;
 
-            var position = track == null ? (TimeSpan?)null : PositionOf(source, track);
-            if (position == null || position == _lastPosition) return;
-
-            _lastPosition = position.Value;
-            OnPositionChanged?.Invoke(position.Value);
+            _lastPosition = position;
+            OnPositionChanged?.Invoke(position);
 
             // 更新系统媒体传输控制
             if (AutoUpdateSmtcTimeline)
-                PublishTimeline(position.Value, SafeDuration(track));
+                PublishTimeline(position, PrimaryDuration);
         }
 
         private void OnVoiceCompleted(DecodedVoice voice)
@@ -2109,6 +2173,13 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             if (double.IsNaN(value) || double.IsInfinity(value) || value < 0)
                 throw new ArgumentOutOfRangeException(nameof(value));
 
+            if (NativeFor(playbackSource) is { } native)
+            {
+                if (isAudioGain) native.Gain = value;
+                else native.Volume = value;
+                native.ApplyVolume(_volume, _muted);
+                return;
+            }
             var bus = GetVoiceBusOrThrow(playbackSource);
             var source = (AudioGraphPlaybackSource)playbackSource;
             if (!_playbackSourceGainStates.TryGetValue(source, out var state))

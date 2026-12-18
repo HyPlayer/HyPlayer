@@ -155,7 +155,8 @@ public sealed class MediaSourceService : IMediaSourceService, IPlaybackQualitySe
     private async Task<MusicResourceBase?> ResolveAsync(
         SingleSongBase song,
         ResourceQualityTag? qualityTag,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool allowDolby = true)
     {
         ct.ThrowIfCancellationRequested();
         if (IsNeteaseSong(song)
@@ -169,7 +170,7 @@ public sealed class MediaSourceService : IMediaSourceService, IPlaybackQualitySe
         try
         {
             resolved = await _urlResolver
-                .ResolveAsync(NeteaseTrack.IdOf(song), requestedLevel, ct)
+                .ResolveAsync(NeteaseTrack.IdOf(song), requestedLevel, ct, allowDolby)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -223,6 +224,9 @@ public sealed class MediaSourceService : IMediaSourceService, IPlaybackQualitySe
         return new NeteaseMediaResource(song, this)
         {
             RequestedLevel = requestedLevel,
+            ResolveFallbackAsync = songUrl.Level == "dolby"
+                ? ct => ResolveAsync(song, new NeteaseMusicQualityTag(requestedLevel), ct, allowDolby: false)
+                : null,
             Md5 = songUrl.Md5,
             Size = songUrl.Size,
             BitRate = songUrl.BitRate,

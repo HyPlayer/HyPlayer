@@ -30,7 +30,7 @@ public sealed class CachedNeteaseProvider : IMediaSourceProvider, IMediaPrefetch
     private static readonly ConcurrentDictionary<string, bool> _randomAccessSupportByHost =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly string[] _offlineExtensions = ["flac", "mp3", "m4a", "ogg"];
+    private static readonly string[] _offlineExtensions = ["flac", "mp3", "m4a", "ogg", "mp4"];
 
     private readonly BackgroundDownloader _downloader = new();
     private readonly ConcurrentDictionary<string, DownloadOperation> _downloadOperations = new();
@@ -59,6 +59,8 @@ public sealed class CachedNeteaseProvider : IMediaSourceProvider, IMediaPrefetch
         var playUri = resource.Uri;
         if (_downloadOperations.TryGetValue(NeteaseTrack.IdOf(song), out var pendingOperation))
         {
+            if (playUri is not null && !MatchesContainer(pendingOperation, resource))
+                return MediaSource.CreateFromUri(playUri);
             Prioritize(pendingOperation);
             return pendingOperation.IsRandomAccessRequired || playUri is null
                 ? await CreateFromDownloadAsync(resource, pendingOperation)
@@ -236,6 +238,11 @@ public sealed class CachedNeteaseProvider : IMediaSourceProvider, IMediaPrefetch
             : resource.ExtensionName.TrimStart('.').ToLowerInvariant();
     }
 
+    // A Dolby transfer may still be running when the decoder requests a FLAC fallback.
+    private static bool MatchesContainer(DownloadOperation operation, MusicResourceBase resource) =>
+        string.Equals(Path.GetExtension(operation.ResultFile.Name), "." + GetExtension(resource),
+            StringComparison.OrdinalIgnoreCase);
+
     private static async Task<MediaSource> CreateFromDownloadAsync(
         MusicResourceBase resource,
         DownloadOperation operation)
@@ -309,6 +316,8 @@ public sealed class CachedNeteaseProvider : IMediaSourceProvider, IMediaPrefetch
     {
         if (_downloadOperations.TryGetValue(NeteaseTrack.IdOf(song), out var existingOperation))
         {
+            if (!MatchesContainer(existingOperation, resource))
+                return MediaSource.CreateFromUri(playUri);
             Prioritize(existingOperation);
             return await CreateFromDownloadAsync(resource, existingOperation);
         }

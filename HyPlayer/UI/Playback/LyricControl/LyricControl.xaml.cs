@@ -34,9 +34,8 @@ public sealed partial class LyricControl : UserControl
     private void CanvasControl_Draw(ICanvasAnimatedControl sender,
         CanvasAnimatedDrawEventArgs args)
     {
-        var node = _audioPlayer.PrimaryAudioInputNode;
         if (_lyricService.CurrentLyricIndex < 0 || _lyricService.CurrentLyricIndex >= _lyricService.CurrentLyricInfo.Lyrics.Count ||
-            node == null)
+            !_audioPlayer.TryGetPrimaryClock(out var clock, out var position, out var speed))
             return;
         LyricRenderOption ??= new LyricRenderOption
         {
@@ -54,8 +53,8 @@ public sealed partial class LyricControl : UserControl
         };
         LyricRenderComposer.RenderOnDrawingSession(args.DrawingSession,
             _lyricService.CurrentLyricInfo.Lyrics[_lyricService.CurrentLyricIndex],
-            TimeSpan.FromMilliseconds(_lyricClock.Next(node, _audioPlayer.GetPosition(node).TotalMilliseconds,
-                _audioPlayer.GlobalPlaybackStatus == PlaybackStatus.Playing, _audioPlayer.GetSpeed(node))),
+            TimeSpan.FromMilliseconds(_lyricClock.Next(clock, position.TotalMilliseconds,
+                _audioPlayer.GlobalPlaybackStatus == PlaybackStatus.Playing, speed)),
             LyricRenderOption.GetValueOrDefault(),
             sender.Size, QuickRenderMode);
     }
