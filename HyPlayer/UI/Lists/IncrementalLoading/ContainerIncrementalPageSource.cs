@@ -40,8 +40,8 @@ public static class ContainerIncrementalPageSource
                 return [];
 
             var requestedCount = Math.Clamp(container.MaxProgressiveCount, 1, maximumPageSize);
-            var (hasMore, items) = await container.GetProgressiveItemsListAsync(
-                _offset, requestedCount, cancellationToken);
+            var (hasMore, items) = await container.GetProgressiveItemsListAsync(_offset, requestedCount, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             items ??= [];
             _offset += items.Count;
             _hasMore = hasMore && items.Count > 0;
@@ -63,6 +63,7 @@ public static class ContainerIncrementalPageSource
                 return [];
 
             var items = await container.GetNextItemsRangeAsync(cancellationToken) ?? [];
+            cancellationToken.ThrowIfCancellationRequested();
             _hasMore = items.Count > 0;
             return items;
         }
@@ -78,91 +79,6 @@ public static class ContainerIncrementalPageSource
             return pageIndex == 0
                 ? await container.GetAllItemsAsync(cancellationToken) ?? []
                 : [];
-        }
-    }
-}
-
-public sealed class MappingIncrementalSource<TSource, TTarget>(
-    IIncrementalSource<TSource> source,
-    Func<TSource, int, CancellationToken, Task<TTarget>> mapAsync) : IIncrementalSource<TTarget>
-{
-    private int _mappedCount;
-
-    public async Task<IEnumerable<TTarget>> GetPagedItemsAsync(
-        int pageIndex,
-        int pageSize,
-        CancellationToken cancellationToken = default)
-    {
-        var page = await source.GetPagedItemsAsync(pageIndex, pageSize, cancellationToken);
-        var mapped = new List<TTarget>();
-        foreach (var item in page)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            mapped.Add(await mapAsync(item, _mappedCount++, cancellationToken));
-        }
-
-        return mapped;
-    }
-}
-
-/// <summary>
-/// Keeps the CommunityToolkit collection instance stable while HyPlayer switches
-/// the application-specific source behind it.
-/// </summary>
-public sealed partial class SwitchingIncrementalSource<T> : IIncrementalSource<T>, IDisposable
-{
-    private readonly Lock _gate = new();
-    private CancellationTokenSource _sourceCancellation = new();
-    private IIncrementalSource<T>? _source;
-    private long _generation;
-
-    public void Reset(IIncrementalSource<T>? source)
-    {
-        lock (_gate)
-        {
-            _generation++;
-            _sourceCancellation.Cancel();
-            _sourceCancellation.Dispose();
-            _sourceCancellation = new CancellationTokenSource();
-            _source = source;
-        }
-    }
-
-    public async Task<IEnumerable<T>> GetPagedItemsAsync(
-        int pageIndex,
-        int pageSize,
-        CancellationToken cancellationToken = default)
-    {
-        IIncrementalSource<T>? source;
-        CancellationToken sourceCancellation;
-        long generation;
-        lock (_gate)
-        {
-            source = _source;
-            sourceCancellation = _sourceCancellation.Token;
-            generation = _generation;
-        }
-
-        if (source is null)
-            return [];
-
-        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            sourceCancellation);
-        var items = await source.GetPagedItemsAsync(pageIndex, pageSize, linkedCancellation.Token);
-        linkedCancellation.Token.ThrowIfCancellationRequested();
-
-        lock (_gate)
-            return generation == _generation ? items : [];
-    }
-
-    public void Dispose()
-    {
-        lock (_gate)
-        {
-            _sourceCancellation.Cancel();
-            _sourceCancellation.Dispose();
-            _source = null;
         }
     }
 }
