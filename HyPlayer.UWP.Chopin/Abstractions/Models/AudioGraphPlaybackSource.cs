@@ -1,4 +1,5 @@
 ﻿using HyPlayer.UWP.Chopin.Abstractions.Interfaces;
+using HyPlayer.UWP.Chopin.Output;
 using System;
 using System.Threading.Tasks;
 using Windows.Media.Core;
@@ -12,6 +13,8 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
 
         public string Name { get; set; } = string.Empty;
         public MediaSource PlaybackSource { get; internal set; }
+        public bool UseNativeMediaPlayer { get; init; }
+        internal SourceFormat Format { get; set; }
         public StorageFile LocalStorageFile { get; internal set; }
         public PlaybackSourceType PlaybackSourceType { get; internal set; }
         public PlaybackStatus PlaybackStatus { get; internal set; }

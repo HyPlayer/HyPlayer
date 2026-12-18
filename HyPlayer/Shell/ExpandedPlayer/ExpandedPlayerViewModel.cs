@@ -75,13 +75,30 @@ public partial class ExpandedPlayerViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] public partial SingleSongBase? NowPlayingProviderItem { get; set; }
 
-    [ObservableProperty] public partial PlaybackCurrentItemSnapshot? NowPlayingSnapshot { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Progress))]
+    public partial PlaybackCurrentItemSnapshot? NowPlayingSnapshot { get; set; }
 
     [ObservableProperty] public partial bool IsPlaying { get; set; }
 
-    [ObservableProperty] public partial TimeSpan Position { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Progress))]
+    public partial TimeSpan Position { get; set; }
 
-    [ObservableProperty] public partial TimeSpan Duration { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Progress))]
+    public partial TimeSpan Duration { get; set; }
+
+    internal double DurationMilliseconds => Duration != TimeSpan.Zero
+        ? Duration.TotalMilliseconds : NowPlayingSnapshot?.Duration ?? 0;
+
+    public double Progress => DurationMilliseconds > 0 ? Position.TotalMilliseconds / DurationMilliseconds : 0;
+
+    internal void SeekToFraction(double value)
+    {
+        var duration = DurationMilliseconds;
+        if (duration > 0) SeekCommand.Execute(TimeSpan.FromMilliseconds(value * duration));
+    }
 
     [ObservableProperty] public partial double Volume { get; set; }
 
@@ -94,6 +111,8 @@ public partial class ExpandedPlayerViewModel : ObservableObject, IDisposable
     [ObservableProperty] public partial bool IsInFm { get; set; }
 
     [ObservableProperty] public partial string QualityTag { get; set; } = string.Empty;
+
+    [ObservableProperty] public partial bool IsLoadingTrack { get; set; }
 
     [ObservableProperty] public partial string SongName { get; set; }
 
@@ -201,6 +220,25 @@ public partial class ExpandedPlayerViewModel : ObservableObject, IDisposable
                 case nameof(PlaybackStateService.Position):
                     Position = State.Position;
                     break;
+                case nameof(PlaybackStateService.Duration):
+                    Position = State.Position;
+                    Duration = State.Duration;
+                    break;
+                case nameof(PlaybackStateService.Volume):
+                    Volume = State.Volume;
+                    break;
+                case nameof(PlaybackStateService.ActiveStrategyId):
+                    ActiveStrategyId = State.ActiveStrategyId;
+                    break;
+                case nameof(PlaybackStateService.IsInFm):
+                    IsInFm = State.IsInFm;
+                    break;
+                case nameof(PlaybackStateService.QualityTag):
+                    QualityTag = State.QualityTag;
+                    break;
+                case nameof(PlaybackStateService.IsLoadingTrack):
+                    IsLoadingTrack = State.IsLoadingTrack;
+                    break;
                 case nameof(PlaybackStateService.LyricIndex):
                     LyricIndex = State.LyricIndex;
                     break;
@@ -226,6 +264,7 @@ public partial class ExpandedPlayerViewModel : ObservableObject, IDisposable
         LyricIndex = State.LyricIndex;
         IsInFm = State.IsInFm;
         QualityTag = State.QualityTag;
+        IsLoadingTrack = State.IsLoadingTrack;
         if (NowPlayingSnapshot != null)
         {
             SongName = NowPlayingSnapshot.Name;

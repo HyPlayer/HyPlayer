@@ -27,6 +27,8 @@ public interface IPlaybackControlService
     /// </summary>
     void SetAudioGainEnabled(bool enabled);
 
+    void SetPlaybackSpeed(double speed);
+
     event EventHandler<SeekRequestedEventArgs>? SeekRequested;
 
     Task SetTransitionAsync(string transitionId, CancellationToken ct = default);
@@ -34,6 +36,27 @@ public interface IPlaybackControlService
     Task SetPlayModeAsync(string playModeId, CancellationToken ct = default);
 
     Task ClearQueueAsync(CancellationToken ct = default);
+
+    /// <summary>Synchronizes queue contents while retaining the active audio ticket and matching song instances.</summary>
+    /// <param name="songs">The desired queue in display order.</param>
+    /// <param name="ct">Cancellation of the queue update.</param>
+    /// <returns>The completion of the update.</returns>
+    Task SynchronizeQueueAsync(IReadOnlyList<SingleSongBase> songs, CancellationToken ct = default);
+
+    /// <summary>Opens a song in the paused state for a subsequent synchronized start.</summary>
+    /// <param name="song">The queued song to prepare.</param>
+    /// <param name="ct">Cancellation of the preparation.</param>
+    /// <returns>The preparation generation, or null when the source could not be opened.</returns>
+    Task<long?> PrepareSynchronizedTrackAsync(SingleSongBase song, CancellationToken ct = default);
+
+    /// <summary>Positions a prepared source before making it audible, rejecting superseded preparations.</summary>
+    /// <param name="preparation">The generation returned by preparation.</param>
+    /// <param name="position">Computes the current expected position after asynchronous source preparation.</param>
+    /// <param name="isPlaying">Reads the latest play/pause intent after positioning.</param>
+    /// <param name="ct">Cancellation of the synchronized start.</param>
+    /// <returns>Whether the prepared source was still current and was successfully positioned.</returns>
+    Task<bool> CommitSynchronizedTrackAsync(long preparation, Func<TimeSpan> position, Func<bool> isPlaying,
+        CancellationToken ct = default);
 
     /// <summary>
     ///     Replaces the queue without stopping or reloading the currently playing audio source.
@@ -76,4 +99,6 @@ public interface IPlaybackControlService
     ///     初始化播放器（AudioGraph 等底层资源）
     /// </summary>
     Task InitializeAsync();
+
+    Task ApplyAudioDeviceAsync();
 }

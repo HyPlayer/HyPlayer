@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.ApplicationModel;
 using Windows.ApplicationModel.Core;
@@ -23,26 +24,41 @@ using Windows.UI.Xaml.Controls.Primitives;
 using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Navigation;
 using CommunityToolkit.Mvvm.DependencyInjection;
+using CommunityToolkit.WinUI;
 using HyPlayer.Application.Notifications;
+using HyPlayer.Application.Loading;
 using HyPlayer.Classes;
 using HyPlayer.Domain.Settings;
+using HyPlayer.Features.Account.Services;
+using HyPlayer.Features.Playback.DynamicCover;
 using HyPlayer.Features.History.Services;
+using HyPlayer.Features.Lyrics.Effects;
 using HyPlayer.Features.Lyrics.Services;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.Features.Settings.Services;
+using HyPlayer.LyricRenderer.Abstraction;
+using HyPlayer.Platform.Playback.MediaSources;
 using HyPlayer.Platform.Runtime.Background;
 using HyPlayer.Platform.Storage.Cache;
 using HyPlayer.Platform.SystemServices;
 using HyPlayer.Platform.Tiles;
+using HyPlayer.Platform.Xaml;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
 using HyPlayer.Shell;
+using HyPlayer.Shell.Input;
+using HyPlayer.Shell.Navigation;
 using HyPlayer.Shell.Navigation.Services;
+using HyPlayer.UI.Controls.Primitives;
 using HyPlayer.UI.Dialogs;
+using HyPlayer.UWP.Chopin.Abstractions.Models;
 using Kawazu;
 using LiteFM;
 using Microsoft.Graphics.Canvas.Text;
 using WinRT;
+using ItemsRepeater = Microsoft.UI.Xaml.Controls.ItemsRepeater;
 using Point = Windows.Foundation.Point;
+using SettingsExpander = CommunityToolkit.WinUI.Controls.SettingsExpander;
+using StackLayout = Microsoft.UI.Xaml.Controls.StackLayout;
 
 #endregion
 
@@ -73,8 +89,11 @@ public sealed partial class Settings : Page
     private int _elapse = 10;
 
     private bool _isUpdatingControls;
+    private CancellationTokenSource? _dolbyTest;
 
+    private readonly AudioGraphPlayer _audioPlayer = Ioc.Default.GetRequiredService<AudioGraphPlayer>();
     public PlaybackSettings Playback { get; } = Ioc.Default.GetRequiredService<PlaybackSettings>();
+    public IDynamicCoverService DynamicCover { get; } = Ioc.Default.GetRequiredService<IDynamicCoverService>();
     public UISettings UI { get; } = Ioc.Default.GetRequiredService<UISettings>();
     public ApiSettings Api { get; } = Ioc.Default.GetRequiredService<ApiSettings>();
     public LyricSettings Lyric { get; } = Ioc.Default.GetRequiredService<LyricSettings>();
@@ -82,16 +101,69 @@ public sealed partial class Settings : Page
     public DownloadSettings Download { get; } = Ioc.Default.GetRequiredService<DownloadSettings>();
     public LocalLibrarySettings LocalLibrary { get; } = Ioc.Default.GetRequiredService<LocalLibrarySettings>();
 
+    private readonly ILyricRenderSettingsService _lyricRenderSettings =
+        Ioc.Default.GetRequiredService<ILyricRenderSettingsService>();
+
     public Settings()
     {
         _isUpdatingControls = true;
         InitializeComponent();
     }
 
+    private readonly IKeyboardShortcutService _keyboardShortcuts =
+        Ioc.Default.GetRequiredService<IKeyboardShortcutService>();
+
+    public System.Collections.ObjectModel.ObservableCollection<KeyboardShortcutEntry> Shortcuts =>
+        _keyboardShortcuts.Entries;
+
+    private void ShortcutCapture_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: KeyboardShortcutEntry entry }) _keyboardShortcuts.BeginCapture(entry);
+    }
+
+    private void ShortcutClear_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: KeyboardShortcutEntry entry }) _keyboardShortcuts.Clear(entry);
+    }
+
+    private void ShortcutResetAll_Click(object sender, RoutedEventArgs e)
+    {
+        _keyboardShortcuts.ResetAll();
+    }
+
+    private readonly SidebarLayout _sidebarLayout = Ioc.Default.GetRequiredService<SidebarLayout>();
+
+    public System.Collections.ObjectModel.ObservableCollection<SidebarSection> SidebarSections =>
+        _sidebarLayout.Sections;
+
+    private void SidebarReset_Click(object sender, RoutedEventArgs e)
+    {
+        _sidebarLayout.ResetToDefault();
+    }
+
+    private readonly AppearanceCustomizer _appearance = Ioc.Default.GetRequiredService<AppearanceCustomizer>();
+
+    private async void PickBackgroundImage_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await _appearance.PickBackgroundAsync();
+        }
+        catch (Exception ex)
+        {
+            _notification.ShowMessage("设置背景图失败", ex.Message);
+        }
+    }
+
+    private async void RemoveBackgroundImage_Click(object sender, RoutedEventArgs e)
+    {
+        await _appearance.RemoveBackgroundAsync();
+    }
+
     private void TransitionMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (TransitionMode.SelectedValue is not string transitionId
-            || transitionId is not ("dir" or "gap" or "xfd")
+            || transitionId is not ("dir" or "gap" or "xfd" or "fde" or "mix")
             || transitionId == Playback.TransitionId)
             return;
 
@@ -101,8 +173,37 @@ public sealed partial class Settings : Page
             "change track transition");
     }
 
+    private async Task RefreshCacheUsageAsync()
+    {
+        try
+        {
+            var used = await StorageMaintenance.GetCacheUsageAsync();
+            CacheLimitCard.Description = $"当前已使用 {StorageMaintenance.FormatSize(used)}";
+        }
+        catch
+        {
+        }
+    }
+
+    private void DynamicCoverToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleSwitch { IsOn: true }) CheckAppleMusicDynamicCover();
+    }
+
+    private void CheckAppleMusicDynamicCover()
+    {
+        _taskRunner.Forget(DynamicCover.CheckAppleMusicAsync(), "check apple music dynamic cover");
+    }
+
+        private void CacheLimitCard_Loaded(object sender, RoutedEventArgs e)
+    {
+        _ = RefreshCacheUsageAsync();
+    }
+
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
+        _audioPlayer.OutputChanged += OnOutputChanged;
+        RefreshOutputStatus();
         var kawazu = Ioc.Default.GetRequiredService<IKawazuStateService>();
         RomajiStatus.Header = kawazu.Converter == null ? "请下载Kawazu资源文件" : "可以转换";
         ButtonDownloadRomaji.Visibility = kawazu.Converter == null ? Visibility.Visible : Visibility.Collapsed;
@@ -120,6 +221,7 @@ public sealed partial class Settings : Page
                     t?.As<ComboBoxItem>().Tag.ToString() == Download.DownloadAudioRate));
         }
 
+        if (Playback.DynamicCoverEnabled) CheckAppleMusicDynamicCover();
         TextBoxXREALIP.Text = Api.RealIp ?? "";
         var package = Package.Current;
         var packageId = package.Id;
@@ -128,15 +230,25 @@ public sealed partial class Settings : Page
             $"Version {version.Major}.{version.Minor}.{version.Build}.{version.Revision}  (#{BuildInfo.CommitSha[..7]}@{BuildInfo.BuildBranchId})";
         var deviceInfo = new EasClientDeviceInformation();
         DeviceInfo.Text = deviceInfo.Id.ToString();
+        UntimedSweepToggle.IsOn = IsUntimedSweepDisabled();
         _isUpdatingControls = false;
 #if DEBUG
         VersionCode.Text += " Debug";
 #endif
-        FontBox.ItemsSource = GetAllFonts();
+        FontBox.ItemsSource = SystemFonts.Value;
+        UiFontBox.ItemsSource = UiFonts.Value;
     }
+
+    public static readonly Lazy<List<FontInfo>> SystemFonts =
+        new(GetAllFonts, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static readonly Lazy<List<FontInfo>> UiFonts =
+        new(() => [new FontInfo { Name = "默认", Value = string.Empty }, .. SystemFonts.Value]);
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        _dolbyTest?.Cancel();
+        _audioPlayer.OutputChanged -= OnOutputChanged;
         base.OnNavigatedFrom(e);
 
         // This page binds to singleton settings objects. The generated x:Bind
@@ -144,6 +256,34 @@ public sealed partial class Settings : Page
         // observed as dead by a later settings change.
         Bindings.StopTracking();
         FontBox.ItemsSource = null;
+        UiFontBox.ItemsSource = null;
+        _keyboardShortcuts.CancelCapture();
+    }
+
+    private void Pivot_OnPivotItemLoaded(Pivot sender, PivotItemEventArgs args)
+    {
+        var item = args.Item;
+        _ = Dispatcher.RunIdleAsync(_ =>
+        {
+            foreach (var expander in item.FindDescendants().OfType<SettingsExpander>())
+            {
+                expander.Expanded -= SettingsExpander_OnExpanded;
+                expander.Expanded += SettingsExpander_OnExpanded;
+                UseNonVirtualizingLayout(expander);
+            }
+        });
+    }
+
+    private void SettingsExpander_OnExpanded(object sender, EventArgs e)
+    {
+        UseNonVirtualizingLayout((DependencyObject)sender);
+    }
+
+    private static void UseNonVirtualizingLayout(DependencyObject root)
+    {
+        foreach (var repeater in root.FindDescendants().OfType<ItemsRepeater>())
+            if (repeater.Layout is StackLayout stackLayout)
+                repeater.Layout = new NonVirtualizingStackLayout { Spacing = stackLayout.Spacing };
     }
 
     private static List<FontInfo> GetAllFonts()
@@ -259,11 +399,34 @@ public sealed partial class Settings : Page
         };
         folderPicker.FileTypeFilter.Add("*");
         var folder = await folderPicker.PickSingleFolderAsync();
-        if (folder != null)
+        if (folder != null && await FolderAccessGuard.EnsureWritableAsync(folder, "下载的歌曲")
+            && await StorageMigrationPrompt.OfferAsync("下载的歌曲", await Download.GetDownloadDirectoryAsync(), folder,
+                StorageContentKind.Music))
         {
             StorageApplicationPermissions.FutureAccessList.AddOrReplace("downloadFolder", folder);
             Download.DownloadDirectory = folder.Path;
+            LocalLibrary.NotifyDownloadDirectoryChanged();
         }
+    }
+
+    private async void ButtonDownloadReset_OnClick(object sender, RoutedEventArgs e)
+    {
+        StorageFolder target;
+        try
+        {
+            target = await StorageFolder.GetFolderFromPathAsync(await Download.GetDefaultDownloadDirectoryAsync());
+        }
+        catch (Exception ex)
+        {
+            _notification.ShowMessage("无法恢复默认下载路径", ex.Message);
+            return;
+        }
+
+        if (!await StorageMigrationPrompt.OfferAsync("下载的歌曲", await Download.GetDownloadDirectoryAsync(), target,
+                StorageContentKind.Music))
+            return;
+        Download.ResetDownloadDirectory();
+        LocalLibrary.NotifyDownloadDirectoryChanged();
     }
 
     private async void ButtonSearchingSelect_OnClick(object sender, RoutedEventArgs e)
@@ -274,11 +437,32 @@ public sealed partial class Settings : Page
         };
         folderPicker.FileTypeFilter.Add("*");
         var folder = await folderPicker.PickSingleFolderAsync();
-        if (folder != null)
+        if (folder != null && await FolderAccessGuard.EnsureWritableAsync(folder, "本地音乐索引")
+            && await StorageMigrationPrompt.OfferAsync("本地音乐", LocalLibrary.SearchDirectory, folder,
+                StorageContentKind.Music))
         {
             StorageApplicationPermissions.FutureAccessList.AddOrReplace("searchingFolder", folder);
             LocalLibrary.SearchDirectory = folder.Path;
         }
+    }
+
+    private async void ButtonSearchingReset_OnClick(object sender, RoutedEventArgs e)
+    {
+        StorageFolder target;
+        try
+        {
+            target = await StorageFolder.GetFolderFromPathAsync(await Download.GetDownloadDirectoryAsync());
+        }
+        catch (Exception ex)
+        {
+            _notification.ShowMessage("无法恢复默认搜索路径", ex.Message);
+            return;
+        }
+
+        if (!await StorageMigrationPrompt.OfferAsync("本地音乐", LocalLibrary.SearchDirectory, target,
+                StorageContentKind.Music))
+            return;
+        LocalLibrary.ResetSearchDirectory();
     }
 
 
@@ -335,11 +519,23 @@ public sealed partial class Settings : Page
         };
         folderPicker.FileTypeFilter.Add("*");
         var folder = await folderPicker.PickSingleFolderAsync();
-        if (folder != null)
+        if (folder != null && await FolderAccessGuard.EnsureWritableAsync(folder, "缓存")
+            && await StorageMigrationPrompt.OfferAsync("缓存", Playback.CacheDirectory, folder,
+                StorageContentKind.Cache))
         {
             StorageApplicationPermissions.FutureAccessList.AddOrReplace("cacheFolder", folder);
             Playback.CacheDirectory = folder.Path;
+            _ = RefreshCacheUsageAsync();
         }
+    }
+
+    private async void ButtonCacheReset_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (!await StorageMigrationPrompt.OfferAsync("缓存", Playback.CacheDirectory,
+                ApplicationData.Current.LocalCacheFolder, StorageContentKind.Cache))
+            return;
+        Playback.ResetCacheDirectory();
+        _ = RefreshCacheUsageAsync();
     }
 
     private void StackPanel_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
@@ -393,6 +589,54 @@ public sealed partial class Settings : Page
         }
     }
 
+    private void OnOutputChanged()
+    {
+        _ = Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, RefreshOutputStatus);
+    }
+
+    private void RefreshOutputStatus()
+    {
+        if (!_audioPlayer.PlayerCreated)
+            AudioOutputStatus.Text = "尚未初始化";
+        else if (_audioPlayer.IsNativePlayback)
+            AudioOutputStatus.Text = "系统 MediaPlayer · 杜比全景声";
+        else if (_audioPlayer.IsExclusiveActive)
+        {
+            var format = _audioPlayer.ExclusiveFloat ? "浮点" : "PCM";
+            var detail = OutputDetail();
+            AudioOutputStatus.Text = $"WASAPI 独占 · {_audioPlayer.SampleRate} Hz · {_audioPlayer.ExclusiveBitDepth} 位 {format} · 双声道{detail}";
+        }
+        else if (_audioPlayer.ExclusiveFailure is { } error)
+        {
+            var reason = error switch
+            {
+                unchecked((int)0x8889000E) => "设备未允许独占",
+                unchecked((int)0x8889000A) => "设备被占用",
+                unchecked((int)0x88890008) => "设备不支持当前格式",
+                _ => $"独占失败 0x{error:X8}"
+            };
+            var source = _audioPlayer.SourceSampleRate;
+            AudioOutputStatus.Text = source == 0 ? $"共享模式（{reason}）" : $"共享模式（{reason}） · 音源 {source} Hz";
+        }
+        else if (_audioPlayer.ExclusiveRequested)
+            AudioOutputStatus.Text = _audioPlayer.GlobalPlaybackStatus == PlaybackStatus.Playing
+                ? "正在申请独占…" : "等待播放，未占用设备";
+        else
+            AudioOutputStatus.Text = "共享模式";
+
+        string OutputDetail()
+        {
+            var muted = _audioPlayer.IsMuted || _audioPlayer.Volume == 0 ? " · 已静音" : "";
+            if (_audioPlayer.IsBitPerfectActive) return " · Bit-perfect";
+            if (!Playback.MatchSourceRate) return muted;
+            var rate = _audioPlayer.SourceSampleRate;
+            if (rate == 0) return $" · 未识别源采样率{muted}";
+            if (rate != _audioPlayer.SampleRate) return $" · 音源 {rate} Hz，已重采样{muted}";
+            if (muted.Length != 0) return $" · 已跟随音源{muted}";
+            return _audioPlayer.BitPerfectRequested ? " · 当前格式不支持原样输出" : " · 已跟随音源";
+        }
+    }
+
     private async void BtnChangeAudioRenderDevice_Click(object sender, RoutedEventArgs e)
     {
         var devicePicker = new DevicePicker();
@@ -414,6 +658,47 @@ public sealed partial class Settings : Page
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
     {
         await UpdateManager.PopupVersionCheck();
+    }
+
+    private async void TestDolbyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_dolbyTest is not null) return;
+        if (!Ioc.Default.GetRequiredService<IAuthService>().IsLoggedIn)
+        {
+            DolbyAtmosCard.Description = "账号未登录";
+            return;
+        }
+        if (_audioPlayer.IsExclusiveActive)
+        {
+            _notification.ShowMessage("请先暂停播放", "独占输出正在使用音频设备，暂时无法测试解码。");
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        _dolbyTest = timeout;
+        TestDolbyButton.IsEnabled = false;
+        TestDolbyButton.Content = "测试中…";
+        try
+        {
+            var resolver = Ioc.Default.GetRequiredService<NeteaseSongUrlResolver>();
+            var message = await DolbyDecodeTest.RunAsync(resolver, Playback.AudioRenderDevice, timeout.Token);
+            timeout.Token.ThrowIfCancellationRequested();
+            DolbyAtmosCard.Description = message;
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsLoaded) DolbyAtmosCard.Description = "测试超时，请检查网络和音频设备后重试。";
+        }
+        catch (Exception ex)
+        {
+            DolbyAtmosCard.Description = $"无法完成解码测试，请检查系统解码器和音频设备（0x{ex.HResult:X8}）。";
+        }
+        finally
+        {
+            _dolbyTest = null;
+            TestDolbyButton.IsEnabled = true;
+            TestDolbyButton.Content = "测试解码";
+        }
     }
 
     private void ComboBoxSongBr_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -465,6 +750,30 @@ public sealed partial class Settings : Page
         Lyric.KaraokeLyricFocusingColor = KaraokLyricFocusing.SelectedColor;
     }
 
+    private void ApplyNewAcrylic()
+    {
+        if (PreviewAcrylic is null || TintOpacitySlider is null || TintOpacityLuminositySlider is null) return;
+        var tintColor = (Windows.UI.Color)Windows.UI.Xaml.Application.Current.Resources["SystemRevealAltHighColor"];
+        PreviewAcrylic.Fill = new Microsoft.UI.Xaml.Media.AcrylicBrush
+        {
+            BackgroundSource = Microsoft.UI.Xaml.Media.AcrylicBackgroundSource.HostBackdrop,
+            TintColor = tintColor,
+            TintOpacity = TintOpacitySlider.Value,
+            TintLuminosityOpacity = TintOpacityLuminositySlider.Value,
+            FallbackColor = tintColor
+        };
+    }
+
+    private void TintOpacity_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        ApplyNewAcrylic();
+    }
+
+    private void TintOpacityLuminosity_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        ApplyNewAcrylic();
+    }
+
     private async void AboutRomaji_Click(object sender, RoutedEventArgs e)
     {
         await AboutRomajiDialog.ShowAsync();
@@ -483,11 +792,8 @@ public sealed partial class Settings : Page
     private async void BtnClearCache_Click(object sender, RoutedEventArgs e)
     {
         await SimpleCacher.ClearAllCacheAsync();
-        var folder = await StorageFolder.GetFolderFromPathAsync(Playback.CacheDirectory);
-        var files = await folder.GetFilesAsync();
-        foreach (var file in files)
-            if (file.FileType == ".flac" || file.FileType == ".mp3")
-                await file.DeleteAsync();
+        await StorageMaintenance.ClearAudioCacheAsync();
+        _ = RefreshCacheUsageAsync();
     }
 
     private void LogoffLastFMAccount_Click(object sender, RoutedEventArgs e)
@@ -511,6 +817,16 @@ public sealed partial class Settings : Page
         await new LyricEffectSettingsDialog().ShowAsync();
     }
 
+    private async void OpenAutoMixSettings_Click(object sender, RoutedEventArgs e)
+    {
+        await new AutoMixSettingsDialog().ShowAsync();
+    }
+
+    private async void OpenThirdPartyLyricSources_Click(object sender, RoutedEventArgs e)
+    {
+        await new ThirdPartyLyricSourcesDialog().ShowAsync();
+    }
+
     [GeneratedBindableCustomProperty]
     public partial class FontInfo
     {
@@ -521,6 +837,31 @@ public sealed partial class Settings : Page
     private async void OpenFocusedLyricEffectSettings_Click(object sender, RoutedEventArgs e)
     {
         await new HyPlayer.UI.Dialogs.FocusedLyricEffectSettingsDialog().ShowAsync();
+        _isUpdatingControls = true;
+        UntimedSweepToggle.IsOn = IsUntimedSweepDisabled();
+        _isUpdatingControls = false;
+    }
+
+    private bool IsUntimedSweepDisabled()
+    {
+        var focused = _lyricRenderSettings.Current.Focused;
+        return focused.UntimedHighlight != UntimedHighlightMode.InferWords &&
+               focused.UntimedLift != UntimedLiftMode.InferWords;
+    }
+
+    private void UntimedSweepToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isUpdatingControls || UntimedSweepToggle.IsOn == IsUntimedSweepDisabled()) return;
+        var current = _lyricRenderSettings.Current;
+        var disabled = UntimedSweepToggle.IsOn;
+        _lyricRenderSettings.Commit(current with
+        {
+            Focused = current.Focused with
+            {
+                UntimedHighlight = disabled ? UntimedHighlightMode.WholeLine : UntimedHighlightMode.InferWords,
+                UntimedLift = disabled ? UntimedLiftMode.DoNotLift : UntimedLiftMode.InferWords
+            }
+        });
     }
 
 }
