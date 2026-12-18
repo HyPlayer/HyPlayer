@@ -7,10 +7,10 @@ using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Input;
 using CommunityToolkit.Mvvm.DependencyInjection;
+using HyPlayer.Application.Loading;
 using HyPlayer.Application.Notifications;
 using HyPlayer.Domain;
 using HyPlayer.Domain.Music;
-using HyPlayer.Domain.Settings;
 using HyPlayer.Features.Playlist;
 using HyPlayer.PlayCore.Abstraction.Interfaces.ProvidableItem;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
@@ -35,7 +35,6 @@ public sealed partial class PlaylistItem : UserControl
     private readonly IPlaylistCollectionChangeNotifier _playlistCollectionChangeNotifier =
         Ioc.Default.GetRequiredService<IPlaylistCollectionChangeNotifier>();
 
-    private readonly UISettings _setting = Ioc.Default.GetRequiredService<UISettings>();
     private readonly ContainerBase _playList;
 
     public PlaylistItem(ContainerBase playList)
@@ -80,7 +79,7 @@ public sealed partial class PlaylistItem : UserControl
         }
         catch (Exception ex)
         {
-            _notification.ShowMessage("公开歌单失败", ex.Message);
+            _notification.ShowFailure("公开歌单失败", ex);
         }
     }
 
@@ -95,23 +94,16 @@ public sealed partial class PlaylistItem : UserControl
         }
         catch (Exception ex)
         {
-            _notification.ShowMessage("删除歌单失败", ex.Message);
+            _notification.ShowFailure("删除歌单失败", ex);
         }
     }
 
     private async void UserControl_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_setting.NoImage)
-        {
-            ImageContainer.Source = null;
-        }
-        else
-        {
             var coverUrl = await TryGetCoverUrlAsync(_playList);
             if (coverUrl is not null)
                 ImageContainerSource.UriSource =
                     new Uri(coverUrl + "?param=" + StaticSource.PicSizePlaylistItemCover);
-        }
 
         TextBlockPLName.Text = _playList.Name;
         TextBlockPLAuthor.Text = await TryGetCreatorNameAsync(_playList) ?? string.Empty;
