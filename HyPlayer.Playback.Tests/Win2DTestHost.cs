@@ -5,7 +5,7 @@ namespace HyPlayer.Playback.Tests;
 /// <summary>Activates the deployed Win2D DLL for the unpackaged test executable.</summary>
 internal static class Win2DTestHost
 {
-    private static readonly object Gate = new();
+    private static readonly object _gate = new();
     private static bool _initialized;
     private static nint _library;
     private static GetFactory? _getFactory;
@@ -19,7 +19,7 @@ internal static class Win2DTestHost
 
     public static void Initialize()
     {
-        lock (Gate)
+        lock (_gate)
         {
             if (_initialized) return;
             // Unpackaged tests do not inherit the MSIX VCLibs dependency graph.
