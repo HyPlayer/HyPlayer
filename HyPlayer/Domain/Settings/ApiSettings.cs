@@ -43,57 +43,12 @@ public partial class ApiSettings : SettingsBase
     }
 
     /// <summary>
-    ///     Whether to use HTTP when getting songs.
-    /// </summary>
-    public bool UseHttpWhenGettingSongs
-    {
-        get => GetSettings(nameof(UseHttpWhenGettingSongs), false);
-        set => SetSettings(nameof(UseHttpWhenGettingSongs), value);
-    }
-
-    /// <summary>
     ///     Whether to enable fake check token API.
     /// </summary>
     public bool EnableCheckTokenApi
     {
         get => GetSettings(nameof(EnableCheckTokenApi), false);
         set => SetSettings(nameof(EnableCheckTokenApi), value);
-    }
-
-    /// <summary>
-    ///     Whether API caching is enabled.
-    /// </summary>
-    public bool EnableApiCache
-    {
-        get => GetSettings(nameof(EnableApiCache), false);
-        set => SetSettings(nameof(EnableApiCache), value);
-    }
-
-    /// <summary>
-    ///     Whether to lazily get song URLs.
-    /// </summary>
-    public bool SongUrlLazyGet
-    {
-        get => GetSettings(nameof(SongUrlLazyGet), true);
-        set => SetSettings(nameof(SongUrlLazyGet), value);
-    }
-
-    /// <summary>
-    ///     Whether to greedily load play container items.
-    /// </summary>
-    public bool GreedilyLoadPlayContainerItems
-    {
-        get => GetSettings(nameof(GreedilyLoadPlayContainerItems), false);
-        set => SetSettings(nameof(GreedilyLoadPlayContainerItems), value);
-    }
-
-    /// <summary>
-    ///     Whether to auto-add greedily loaded songs to playlist.
-    /// </summary>
-    public bool AutoAddGreedilyLoadedSongsToPlayList
-    {
-        get => GetSettings(nameof(AutoAddGreedilyLoadedSongsToPlayList), false);
-        set => SetSettings(nameof(AutoAddGreedilyLoadedSongsToPlayList), value);
     }
 
     /// <summary>

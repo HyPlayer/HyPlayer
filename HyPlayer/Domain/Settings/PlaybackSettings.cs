@@ -1,5 +1,4 @@
 using System;
-using Windows.Storage;
 using CommunityToolkit.Mvvm.DependencyInjection;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.UWP.Chopin.Abstractions.Models;
@@ -7,7 +6,7 @@ using HyPlayer.UWP.Chopin.Abstractions.Models;
 namespace HyPlayer.Domain.Settings;
 
 /// <summary>
-///     Settings related to audio playback, caching, and audio device configuration.
+///     Settings related to audio playback and audio device configuration.
 /// </summary>
 public partial class PlaybackSettings : SettingsBase
 {
@@ -41,21 +40,68 @@ public partial class PlaybackSettings : SettingsBase
         set => SetSettings(nameof(AudioRate), value);
     }
 
-    /// <summary>Current track transition identifier (dir/gap/xfd).</summary>
+    /// <summary>Current track transition identifier (dir/gap/xfd/fde).</summary>
     public string TransitionId
     {
         get => GetSettings(nameof(TransitionId), "dir");
         set
         {
-            if (value is not ("dir" or "gap" or "xfd"))
+            if (value is not ("dir" or "gap" or "xfd" or "fde"))
                 throw new ArgumentOutOfRangeException(nameof(value));
 
             if (SetSettings(nameof(TransitionId), value))
+            {
                 OnPropertyChanged(nameof(IsCrossFadeTransition));
+                OnPropertyChanged(nameof(TransitionUsesDuration));
+            }
         }
     }
 
     public bool IsCrossFadeTransition => TransitionId == "xfd";
+
+    public bool TransitionUsesDuration => TransitionId is "xfd" or "fde";
+
+    public bool UseAiDj
+    {
+        get => GetSettings(nameof(UseAiDj), false);
+        set => SetSettings(nameof(UseAiDj), value);
+    }
+
+    public bool PlaybackFade
+    {
+        get => GetSettings(nameof(PlaybackFade), true);
+        set => SetSettings(nameof(PlaybackFade), value);
+    }
+
+    public PlaybackFailureAction PlaybackFailureAction
+    {
+        get => GetSettings(nameof(PlaybackFailureAction), PlaybackFailureAction.SkipToNext);
+        set => SetSettings(nameof(PlaybackFailureAction), value);
+    }
+
+    public bool ListenTogetherAutoResume
+    {
+        get => GetSettings(nameof(ListenTogetherAutoResume), true);
+        set => SetSettings(nameof(ListenTogetherAutoResume), value);
+    }
+
+    public bool ListenTogetherDetectOngoing
+    {
+        get => GetSettings(nameof(ListenTogetherDetectOngoing), true);
+        set => SetSettings(nameof(ListenTogetherDetectOngoing), value);
+    }
+
+    public bool ListenTogetherRemoteTips
+    {
+        get => GetSettings(nameof(ListenTogetherRemoteTips), false);
+        set => SetSettings(nameof(ListenTogetherRemoteTips), value);
+    }
+
+    public string ListenTogetherLocalRoomId
+    {
+        get => GetSettings(nameof(ListenTogetherLocalRoomId), string.Empty);
+        set => SetSettings(nameof(ListenTogetherLocalRoomId), value);
+    }
 
     /// <summary>
     ///     Duration of crossfade in seconds.
@@ -63,7 +109,7 @@ public partial class PlaybackSettings : SettingsBase
     public double CrossFadeTime
     {
         get => GetSettings(nameof(CrossFadeTime), 3d);
-        set => SetSettings(nameof(CrossFadeTime), Math.Clamp(value, 3d, 10d));
+        set => SetSettings(nameof(CrossFadeTime), Math.Clamp(value, 2d, 10d));
     }
 
     /// <summary>
@@ -82,34 +128,6 @@ public partial class PlaybackSettings : SettingsBase
     }
 
     /// <summary>
-    ///     Whether audio caching is enabled.
-    /// </summary>
-    public bool EnableCache
-    {
-        get => GetSettings(nameof(EnableCache), true);
-        set => SetSettings(nameof(EnableCache), value);
-    }
-
-    /// <summary>
-    ///     Cache directory path.
-    /// </summary>
-    public string CacheDirectory
-    {
-        get
-        {
-            try
-            {
-                return GetSettings(nameof(CacheDirectory), ApplicationData.Current.LocalCacheFolder.Path);
-            }
-            catch
-            {
-                return ApplicationData.Current.LocalCacheFolder.Path;
-            }
-        }
-        set => SetSettings(nameof(CacheDirectory), value);
-    }
-
-    /// <summary>
     ///     Audio render device identifier.
     /// </summary>
     public string AudioRenderDevice
@@ -118,7 +136,7 @@ public partial class PlaybackSettings : SettingsBase
         set
         {
             if (SetSettings("audio-render-device", value, nameof(AudioRenderDevice)))
-                _ = Ioc.Default.GetRequiredService<IPlaybackControlService>().InitializeAsync();
+                _ = Ioc.Default.GetRequiredService<IPlaybackControlService>().ApplyAudioDeviceAsync();
         }
     }
 

@@ -43,24 +43,6 @@ public partial class LyricSettings : SettingsBase
     }
 
     /// <summary>
-    ///     Whether to download lyrics.
-    /// </summary>
-    public bool DownloadLyric
-    {
-        get => GetSettings(nameof(DownloadLyric), true);
-        set => SetSettings(nameof(DownloadLyric), value);
-    }
-
-    /// <summary>
-    ///     Whether to download translations.
-    /// </summary>
-    public bool DownloadTranslation
-    {
-        get => GetSettings(nameof(DownloadTranslation), true);
-        set => SetSettings(nameof(DownloadTranslation), value);
-    }
-
-    /// <summary>
     ///     Whether to migrate lyrics format.
     /// </summary>
     public bool MigrateLyrics
@@ -78,6 +60,21 @@ public partial class LyricSettings : SettingsBase
         set => SetSettings(nameof(OptimizeLyric), value);
     }
 
+    public double InterludeBarSeconds
+    {
+        get => Math.Clamp(GetSettings(nameof(InterludeBarSeconds), 5d), 1d, 60d);
+        set
+        {
+            if (double.IsNaN(value)) return;
+            SetSettings(nameof(InterludeBarSeconds), Math.Clamp(Math.Round(value, 1), 1d, 60d));
+        }
+    }
+
+    public long GetInterludeBarThresholdMs()
+    {
+        return OptimizeLyric ? (long)Math.Round(InterludeBarSeconds * 1000) : 0;
+    }
+
     /// <summary>
     ///     Whether lyric drop shadow is enabled.
     /// </summary>
@@ -85,15 +82,6 @@ public partial class LyricSettings : SettingsBase
     {
         get => GetSettings(nameof(LyricDropShadow), false);
         set => SetSettings(nameof(LyricDropShadow), value);
-    }
-
-    /// <summary>
-    ///     Whether lyric render target caching is enabled.
-    /// </summary>
-    public bool LyricCacheRenderTarget
-    {
-        get => GetSettings(nameof(LyricCacheRenderTarget), false);
-        set => SetSettings(nameof(LyricCacheRenderTarget), value);
     }
 
     /// <summary>
@@ -142,7 +130,7 @@ public partial class LyricSettings : SettingsBase
     }
 
     /// <summary>
-    ///     Font size of translations on sublines. Zero uses half of the main lyric font size.
+    ///     Font size of translations on sublines. Zero uses half of the main translation font size.
     /// </summary>
     public int SublineTranslationSize
     {
@@ -151,7 +139,7 @@ public partial class LyricSettings : SettingsBase
     }
 
     /// <summary>
-    ///     Font size of transliterations on sublines. Zero uses half of the main lyric font size.
+    ///     Font size of transliterations on sublines. Zero uses half of the main transliteration font size.
     /// </summary>
     public int SublineRomajiSize
     {
@@ -195,13 +183,15 @@ public partial class LyricSettings : SettingsBase
         set => SetSettings(nameof(EnableAmllTtmlDb), value);
     }
 
+    public const string DefaultAmllTtmlMirrorUrl =
+        "https://amll-ttml-db.gbclstudio.cn/ncm-lyrics/[NCM_ID].ttml";
+
     /// <summary>
     ///     AMLL TTML mirror URL.
     /// </summary>
     public string AmllTtmlMirrorUrl
     {
-        get => GetSettings(nameof(AmllTtmlMirrorUrl),
-            "https://gcore.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/ncm-lyrics/[NCM_ID].ttml");
+        get => GetSettings(nameof(AmllTtmlMirrorUrl), DefaultAmllTtmlMirrorUrl);
         set => SetSettings(nameof(AmllTtmlMirrorUrl), value);
     }
 
@@ -310,65 +300,6 @@ public partial class LyricSettings : SettingsBase
         set => SetSettings(nameof(LyricRendererDebugMode), value);
     }
 
-#nullable enable
-    /// <summary>
-    ///     Pure lyric idle color override.
-    /// </summary>
-    public Color? PureLyricIdleColor
-    {
-        get
-        {
-            var bytes = GetSettings<byte[]?>(nameof(PureLyricIdleColor), null);
-            return bytes == null ? null : Color.FromArgb(bytes[0], bytes[1], bytes[2], bytes[3]);
-        }
-        set
-        {
-            var bytes = value.HasValue
-                ? new[] { value.Value.A, value.Value.R, value.Value.G, value.Value.B }
-                : null;
-            SetSettings(nameof(PureLyricIdleColor), bytes, nameof(PureLyricIdleColor));
-        }
-    }
-
-    /// <summary>
-    ///     Pure lyric focusing color override.
-    /// </summary>
-    public Color? PureLyricFocusingColor
-    {
-        get
-        {
-            var bytes = GetSettings<byte[]?>(nameof(PureLyricFocusingColor), null);
-            return bytes == null ? null : Color.FromArgb(bytes[0], bytes[1], bytes[2], bytes[3]);
-        }
-        set
-        {
-            var bytes = value.HasValue
-                ? new[] { value.Value.A, value.Value.R, value.Value.G, value.Value.B }
-                : null;
-            SetSettings(nameof(PureLyricFocusingColor), bytes, nameof(PureLyricFocusingColor));
-        }
-    }
-
-    /// <summary>
-    ///     Karaoke lyric focusing color override.
-    /// </summary>
-    public Color? KaraokeLyricFocusingColor
-    {
-        get
-        {
-            var bytes = GetSettings<byte[]?>(nameof(KaraokeLyricFocusingColor), null);
-            return bytes == null ? null : Color.FromArgb(bytes[0], bytes[1], bytes[2], bytes[3]);
-        }
-        set
-        {
-            var bytes = value.HasValue
-                ? new[] { value.Value.A, value.Value.R, value.Value.G, value.Value.B }
-                : null;
-            SetSettings(nameof(KaraokeLyricFocusingColor), bytes, nameof(KaraokeLyricFocusingColor));
-        }
-    }
-#nullable restore
-
     /// <summary>
     ///     Whether Isolation full throttle mode is enabled.
     /// </summary>
@@ -403,5 +334,27 @@ public partial class LyricSettings : SettingsBase
     {
         get => GetSettings(nameof(IsolationLightWave), false);
         set => SetSettings(nameof(IsolationLightWave), value);
+    }
+
+    public bool AutoHideLyricPanel
+    {
+        get => GetSettings(nameof(AutoHideLyricPanel), true);
+        set => SetSettings(nameof(AutoHideLyricPanel), value);
+    }
+
+    public double AutoHideLyricPanelLines
+    {
+        get => Math.Max(GetSettings(nameof(AutoHideLyricPanelLines), 3d), 0d);
+        set
+        {
+            if (double.IsNaN(value)) return;
+            SetSettings(nameof(AutoHideLyricPanelLines), Math.Max(Math.Round(value), 0d));
+        }
+    }
+
+    public bool ImpressionistLABSpace
+    {
+        get => GetSettings(nameof(ImpressionistLABSpace), true);
+        set => SetSettings(nameof(ImpressionistLABSpace), value);
     }
 }

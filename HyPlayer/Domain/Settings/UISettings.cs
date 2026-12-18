@@ -31,15 +31,6 @@ public partial class UISettings : SettingsBase
     }
 
     /// <summary>
-    ///     Whether to disable image loading.
-    /// </summary>
-    public bool NoImage
-    {
-        get => GetSettings(nameof(NoImage), false);
-        set => SetSettings(nameof(NoImage), value);
-    }
-
-    /// <summary>
     ///     Lyric alignment setting.
     /// </summary>
     public LyricAlignment LyricAlignment
@@ -55,15 +46,6 @@ public partial class UISettings : SettingsBase
     {
         get => GetSettings(nameof(LyricSize), 0);
         set => SetSettings(nameof(LyricSize), value);
-    }
-
-    /// <summary>
-    ///     Lyric color mode.
-    /// </summary>
-    public LyricColor LyricColor
-    {
-        get => GetSettings(nameof(LyricColor), LyricColor.Auto);
-        set => SetSettings(nameof(LyricColor), (int)value);
     }
 
     /// <summary>
@@ -83,48 +65,32 @@ public partial class UISettings : SettingsBase
         get
         {
             var value = GetSettings(nameof(ExpandedPlayerBackgroundType), (int)BackgroundType.Isolation);
-            var backgroundType = Enum.IsDefined(typeof(BackgroundType), value)
+            return Enum.IsDefined(typeof(BackgroundType), value)
                 ? (BackgroundType)value
                 : BackgroundType.Isolation;
-
-            return backgroundType;
         }
-        set => SetSettings(nameof(ExpandedPlayerBackgroundType), (int)value);
-    }
-
-    /// <summary>
-    ///     Whether album cover rotates during playback.
-    /// </summary>
-    public bool AlbumRotate
-    {
-        get => GetSettings(nameof(AlbumRotate), false);
         set
         {
-            if (SetSettings(nameof(AlbumRotate), value) && value)
-                AlbumRound = true;
+            if (SetSettings(nameof(ExpandedPlayerBackgroundType), (int)value))
+            {
+                OnPropertyChanged(nameof(BackgroundIndex));
+                OnPropertyChanged(nameof(UseCoverBlur));
+            }
         }
     }
 
-    /// <summary>
-    ///     Whether album cover is displayed as round.
-    /// </summary>
-    public bool AlbumRound
+    public bool UseCoverBlur => ExpandedPlayerBackgroundType == BackgroundType.CoverBlur;
+
+    private static readonly BackgroundType[] _backgrounds = Enum.GetValues<BackgroundType>();
+
+    public int BackgroundIndex
     {
-        get => GetSettings(nameof(AlbumRound), false);
+        get => Array.IndexOf(_backgrounds, ExpandedPlayerBackgroundType);
         set
         {
-            if (SetSettings(nameof(AlbumRound), value) && !value)
-                AlbumRotate = false;
+            if (value >= 0 && value < _backgrounds.Length)
+                ExpandedPlayerBackgroundType = _backgrounds[value];
         }
-    }
-
-    /// <summary>
-    ///     Album border length.
-    /// </summary>
-    public int AlbumBorderLength
-    {
-        get => GetSettings(nameof(AlbumBorderLength), 0);
-        set => SetSettings(nameof(AlbumBorderLength), value);
     }
 
     /// <summary>
@@ -137,57 +103,12 @@ public partial class UISettings : SettingsBase
     }
 
     /// <summary>
-    ///     Whether expanded album has breath animation.
-    /// </summary>
-    public bool ExpandAlbumBreath
-    {
-        get => GetSettings(nameof(ExpandAlbumBreath), false);
-        set => SetSettings(nameof(ExpandAlbumBreath), value);
-    }
-
-    /// <summary>
-    ///     Whether expanded player shows full cover.
-    /// </summary>
-    public bool ExpandedPlayerFullCover
-    {
-        get => GetSettings(nameof(ExpandedPlayerFullCover), false);
-        set => SetSettings(nameof(ExpandedPlayerFullCover), value);
-    }
-
-    /// <summary>
     ///     Whether the expanded player displays Win2D rendering diagnostics.
     /// </summary>
     public bool ExpandedPlayerDebugMode
     {
         get => GetSettings(nameof(ExpandedPlayerDebugMode), false);
         set => SetSettings(nameof(ExpandedPlayerDebugMode), value);
-    }
-
-    /// <summary>
-    ///     Expanded cover shadow depth.
-    /// </summary>
-    public int ExpandedCoverShadowDepth
-    {
-        get => GetSettings(nameof(ExpandedCoverShadowDepth), 4);
-        set => SetSettings(nameof(ExpandedCoverShadowDepth), value);
-    }
-
-    /// <summary>
-    ///     Whether compact player page blur is enabled.
-    /// </summary>
-    public bool CompactPlayerPageBlurStatus
-    {
-        get => GetSettings(nameof(CompactPlayerPageBlurStatus), false);
-        set => SetSettings(nameof(CompactPlayerPageBlurStatus), value);
-    }
-
-    /// <summary>
-    ///     Whether not-clear mode is enabled.
-    /// </summary>
-    public bool NotClearMode
-    {
-        get => GetSettings(nameof(NotClearMode), true);
-        set => SetSettings(nameof(NotClearMode), value);
     }
 
     /// <summary>
@@ -222,15 +143,6 @@ public partial class UISettings : SettingsBase
     }
 
     /// <summary>
-    ///     Whether UI sounds are enabled.
-    /// </summary>
-    public bool UISound
-    {
-        get => GetSettings(nameof(UISound), false);
-        set => SetSettings(nameof(UISound), value);
-    }
-
-    /// <summary>
     ///     Whether to display shuffled list.
     /// </summary>
     public bool DisplayShuffledList
@@ -246,42 +158,6 @@ public partial class UISettings : SettingsBase
     {
         get => GetSettings(nameof(DisplayMaintain), false);
         set => SetSettings(nameof(DisplayMaintain), value);
-    }
-
-    /// <summary>
-    ///     Whether touch gesture actions are enabled.
-    /// </summary>
-    public bool EnableTouchGestureAction
-    {
-        get => GetSettings(nameof(EnableTouchGestureAction), false);
-        set => SetSettings(nameof(EnableTouchGestureAction), value);
-    }
-
-    /// <summary>
-    ///     Gesture mode.
-    /// </summary>
-    public GestureMode GestureMode
-    {
-        get => GetSettings(nameof(GestureMode), GestureMode.Basic);
-        set => SetSettings(nameof(GestureMode), (int)value);
-    }
-
-    /// <summary>
-    ///     Whether animation adapts to BPM.
-    /// </summary>
-    public bool AnimationAdaptBPM
-    {
-        get => GetSettings(nameof(AnimationAdaptBPM), false);
-        set => SetSettings(nameof(AnimationAdaptBPM), value);
-    }
-
-    /// <summary>
-    ///     Whether gentle BPM animation is enabled.
-    /// </summary>
-    public bool GentleBPMAnimation
-    {
-        get => GetSettings(nameof(GentleBPMAnimation), false);
-        set => SetSettings(nameof(GentleBPMAnimation), value);
     }
 
     /// <summary>
@@ -311,15 +187,13 @@ public partial class UISettings : SettingsBase
         set => SetSettings(nameof(UpdateSource), (int)value);
     }
 
-    public bool EnableTile
+    public bool ExpandedAutoCollapsePlaybar
     {
-        get => GetSettings(nameof(EnableTile), false);
-        set => SetSettings(nameof(EnableTile), value);
+        get => GetSettings(nameof(ExpandedAutoCollapsePlaybar), true);
+        set => SetSettings(nameof(ExpandedAutoCollapsePlaybar), value);
     }
 
-    public bool EnableTileBackground
-    {
-        get => GetSettings(nameof(EnableTileBackground), false);
-        set => SetSettings(nameof(EnableTileBackground), value);
-    }
+    public static bool AcrylicAvailability =>
+        new Windows.UI.ViewManagement.UISettings().AdvancedEffectsEnabled &&
+        Windows.UI.Composition.CompositionCapabilities.GetForCurrentView().AreEffectsFast();
 }
