@@ -1,22 +1,19 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.IO;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Storage;
 using HyPlayer.Application.Notifications;
-using HyPlayer.Domain.Music;
-using HyPlayer.Domain.Settings;
-using HyPlayer.Features.History.Services;
+using HyPlayer.NeteaseProvider.Constants;
+using HyPlayer.NeteaseProvider.Models;
 using HyPlayer.Platform.Serialization;
-using HyPlayer.Platform.Storage;
 using HyPlayer.PlayCore.Abstraction;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
 using HyPlayer.PlayCore.Abstraction.Models.SingleItems;
-using LocalPlaybackProvider = HyPlayer.Platform.Playback.LocalProvider.LocalProvider;
 
 namespace HyPlayer.Features.Playback.Services;
 
@@ -29,43 +26,29 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
     private const int SavePositionStepMilliseconds = 5000;
     private const int EndPositionResetThresholdMilliseconds = 5000;
     private readonly IPlaybackControlService _control;
-    private readonly IHistoryService _history;
     private readonly SemaphoreSlim _ioLock = new(1, 1);
     private readonly IProvidableItemRangeProvidable _itemRangeProvider;
-    private readonly ILocalFileImportService _localFileImport;
     private readonly INotificationService _notification;
 
     private readonly PlayCoreBase _playCore;
-    private readonly IPlaybackQueueLoader _queueLoader;
-    private readonly PlaybackSettings _playbackSettings;
-    private readonly LocalLibrarySettings _localLibrarySettings;
     private readonly PlaybackStateService _state;
     private bool _initialized;
     private int _lastSavedPositionBucket = -1;
     private bool _restoring;
+    private bool _restorePending;
     private CancellationTokenSource? _saveDebounceCts;
 
     public PlaybackMemoryService(
         PlayCoreBase playCore,
         PlaybackStateService state,
-        PlaybackSettings playbackSettings,
-        LocalLibrarySettings localLibrarySettings,
-        IPlaybackQueueLoader queueLoader,
         IPlaybackControlService control,
         IProvidableItemRangeProvidable itemRangeProvider,
-        ILocalFileImportService localFileImport,
-        IHistoryService history,
         INotificationService notification)
     {
         _playCore = playCore;
         _state = state;
-        _playbackSettings = playbackSettings;
-        _localLibrarySettings = localLibrarySettings;
-        _queueLoader = queueLoader;
         _control = control;
         _itemRangeProvider = itemRangeProvider;
-        _localFileImport = localFileImport;
-        _history = history;
         _notification = notification;
     }
 
@@ -97,11 +80,9 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
         {
             var memory = await ReadStateAsync().ConfigureAwait(false);
             if (memory is null)
-                memory = await ReadLegacyStateAsync().ConfigureAwait(false);
-
-            if (memory is null)
                 return;
 
+            _restorePending = true;
             await RestoreStateAsync(memory).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -123,44 +104,26 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
         await WriteCurrentStateAsync().ConfigureAwait(false);
     }
 
-    public async Task ClearAsync()
+    public Task ClearAsync()
     {
         _saveDebounceCts?.Cancel();
-
-        await _ioLock.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            ApplicationData.Current.LocalSettings.Values.Remove(MemorySettingsKey);
-            var file = await ApplicationData.Current.LocalCacheFolder.TryGetItemAsync(MemoryFileName);
-            if (file is not null)
-                await file.DeleteAsync();
-        }
-        finally
-        {
-            _ioLock.Release();
-        }
+        _restorePending = false;
+        // An explicit empty queue prevents the legacy snapshot from being imported again.
+        return WriteStateAsync(new PlaybackMemoryState(StateVersion, [], null, -1, 0));
     }
 
     private async Task RestoreStateAsync(PlaybackMemoryState memory)
     {
-        var restoredFromSource = await TryRestoreQueueFromSourceAsync(memory).ConfigureAwait(false);
-        if (!restoredFromSource)
-            await RestoreQueueFromSnapshotAsync(memory.Queue).ConfigureAwait(false);
+        var songs = await LoadSnapshotSongsAsync(memory.Queue, _itemRangeProvider).ConfigureAwait(false);
+        if (songs.Count == 0 || (await _playCore.GetPlaylistAsync().ConfigureAwait(false)).Count != 0)
+            return;
+
+        await _playCore.InsertSongRangeAsync(songs).ConfigureAwait(false);
+        _restorePending = false;
 
         var queue = await _playCore.GetPlaylistAsync().ConfigureAwait(false);
         if (queue.Count == 0)
             return;
-
-        if (!string.IsNullOrWhiteSpace(memory.PlaySourceId))
-            _playCore.PlaySourceId = memory.PlaySourceId;
-        else if (TryParseSource(memory, out var sourceKind, out var sourceId))
-            _playCore.PlaySourceId = BuildPlaySourceId(sourceKind, sourceId) ?? string.Empty;
-
-        if (!string.IsNullOrWhiteSpace(memory.ActiveStrategyId))
-        {
-            await _control.SetPlayModeAsync(memory.ActiveStrategyId).ConfigureAwait(false);
-            _playbackSettings.ActiveStrategyId = memory.ActiveStrategyId;
-        }
 
         var playbackQueue = await _playCore.GetOrderedPlaylistAsync().ConfigureAwait(false);
         if (playbackQueue.Count == 0)
@@ -180,79 +143,51 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
         await _playCore.MovePointerToIndexAsync(index).ConfigureAwait(false);
 
         var restorePosition = GetRestorePosition(memory.PositionMilliseconds, currentSong.Duration);
-        if (restorePosition > TimeSpan.Zero)
-            await _control.SeekAsync(restorePosition).ConfigureAwait(false);
+        _state.Position = memory.CurrentItem is null || Matches(currentSong, memory.CurrentItem)
+            ? restorePosition : TimeSpan.Zero;
     }
 
-    private async Task<bool> TryRestoreQueueFromSourceAsync(PlaybackMemoryState memory)
+    internal static async Task<List<SingleSongBase>> LoadSnapshotSongsAsync(
+        IReadOnlyList<PlaybackItemIdentity> identities, IProvidableItemRangeProvidable provider)
     {
-        if (!TryParseSource(memory, out var kind, out var id))
-            return false;
-
-        await _control.ClearQueueAsync().ConfigureAwait(false);
-        var success = await _queueLoader.AppendSourceByKindAsync(kind, id).ConfigureAwait(false);
-        if (!success)
-            return false;
-
-        var queue = await _playCore.GetPlaylistAsync().ConfigureAwait(false);
-        return queue.Count > 0;
-    }
-
-    private async Task RestoreQueueFromSnapshotAsync(IReadOnlyList<PlaybackItemIdentity> queue)
-    {
-        await _control.ClearQueueAsync().ConfigureAwait(false);
-        var songs = await LoadSnapshotSongsAsync(queue).ConfigureAwait(false);
-        if (songs.Count > 0)
-            await _playCore.InsertSongRangeAsync(songs).ConfigureAwait(false);
-    }
-
-    private async Task<List<SingleSongBase>> LoadSnapshotSongsAsync(IReadOnlyList<PlaybackItemIdentity> identities)
-    {
-        var remoteIds = new List<string>();
-
-        foreach (var identity in identities)
-            if (identity.ProviderId != LocalPlaybackProvider.ProviderIdValue
-                && !string.IsNullOrWhiteSpace(identity.TypeId)
-                && !string.IsNullOrWhiteSpace(identity.ActualId))
-                remoteIds.Add(identity.TypeId + identity.ActualId);
-
-        var remoteSongsByKey = new Dictionary<string, SingleSongBase>(StringComparer.Ordinal);
-        if (remoteIds.Count > 0)
+        var tracks = new List<(PlaybackItemIdentity Item, string TrackId)>();
+        foreach (var item in identities)
         {
-            var items = await _itemRangeProvider.GetProvidableItemsRangeAsync(remoteIds).ConfigureAwait(false);
-            remoteSongsByKey = items
-                .OfType<SingleSongBase>()
-                .GroupBy(song => CreateKey(song.ProviderId, song.TypeId, song.ActualId))
-                .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
-        }
-
-        var result = new List<SingleSongBase>();
-        foreach (var identity in identities)
-        {
-            if (identity.ProviderId == LocalPlaybackProvider.ProviderIdValue)
+            if (item is not { ProviderId: "ncm" } || !IsOnlineId(item.ActualId)) continue;
+            var id = item.TypeId switch
             {
-                var path = identity.LocalPath ?? identity.ActualId;
-                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
-                    try
-                    {
-                        var file = await StorageFile.GetFileFromPathAsync(path);
-                        var song = await _localFileImport.LoadStorageFileAsync(file).ConfigureAwait(false);
-                        result.Add(song);
-                    }
-                    catch
-                    {
-                        // Local files can disappear or lose access between app sessions.
-                    }
-
-                continue;
-            }
-
-            var key = CreateKey(identity.ProviderId, identity.TypeId, identity.ActualId);
-            if (remoteSongsByKey.TryGetValue(key, out var remoteSong))
-                result.Add(remoteSong);
+                NeteaseTypeIds.SingleSong => item.ActualId,
+                NeteaseTypeIds.RadioProgram => item.MainSongId,
+                _ => null
+            };
+            if (IsOnlineId(id)) tracks.Add((item, id!));
         }
 
+        if (tracks.Count == 0) return [];
+        var ids = tracks.Select(track => NeteaseTypeIds.SingleSong + track.TrackId).Distinct().ToList();
+        var loaded = new List<NeteaseSong>();
+        foreach (var batch in ids.Chunk(500))
+        {
+            var items = await provider.GetProvidableItemsRangeAsync(batch.ToList()).ConfigureAwait(false);
+            loaded.AddRange(items.OfType<NeteaseSong>());
+        }
+        var songs = loaded.ToLookup(song => song.ActualId);
+        var result = new List<SingleSongBase>();
+        foreach (var (item, id) in tracks)
+        {
+            if (songs[id].FirstOrDefault() is not { } song) continue;
+            result.Add(item.TypeId == NeteaseTypeIds.RadioProgram
+                ? new NeteaseRadioProgram
+                {
+                    ActualId = item.ActualId, Name = song.Name, MainSong = song, CoverUrl = song.CoverUrl,
+                    Duration = song.Duration, CreatorList = song.CreatorList, Available = song.Available
+                }
+                : song);
+        }
         return result;
+
+        static bool IsOnlineId(string? id) =>
+            long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var value) && value > 0;
     }
 
     private async Task WriteCurrentStateAsync()
@@ -260,25 +195,21 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
         var queue = await _playCore.GetPlaylistAsync().ConfigureAwait(false);
         if (queue.Count == 0)
         {
-            await ClearAsync().ConfigureAwait(false);
+            if (!_restorePending) await ClearAsync().ConfigureAwait(false);
             return;
         }
 
+        _restorePending = false;
         var currentItem = _state.NowPlayingProviderItem ?? _playCore.CurrentSong;
         var currentIndex = _state.NowPlayingIndex >= 0
             ? _state.NowPlayingIndex
             : await _playCore.GetCurrentIndexAsync().ConfigureAwait(false);
         var state = new PlaybackMemoryState(
             StateVersion,
-            string.IsNullOrWhiteSpace(_playCore.PlaySourceId) ? null : _playCore.PlaySourceId,
-            TryParseSource(_playCore.PlaySourceId, out var kind, out var sourceId) ? kind.ToString() : null,
-            sourceId,
             queue.Select(CreateIdentity).ToList(),
             currentItem is null ? null : CreateIdentity(currentItem),
             currentIndex,
-            Math.Max(0, (long)_state.Position.TotalMilliseconds),
-            string.IsNullOrWhiteSpace(_state.ActiveStrategyId) ? null : _state.ActiveStrategyId,
-            DateTimeOffset.UtcNow);
+            Math.Max(0, (long)_state.Position.TotalMilliseconds));
 
         await WriteStateAsync(state).ConfigureAwait(false);
     }
@@ -290,17 +221,10 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
         await _ioLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (_localLibrarySettings.AdvancedMusicHistoryStorage)
-            {
-                var file = await ApplicationData.Current.LocalCacheFolder.CreateFileAsync(
-                    MemoryFileName,
-                    CreationCollisionOption.OpenIfExists);
-                await FileIO.WriteTextAsync(file, text);
-            }
-            else
-            {
-                ApplicationData.Current.LocalSettings.Values[MemorySettingsKey] = text;
-            }
+            var file = await ApplicationData.Current.LocalCacheFolder.CreateFileAsync(
+                MemoryFileName,
+                CreationCollisionOption.OpenIfExists);
+            await FileIO.WriteTextAsync(file, text);
         }
         finally
         {
@@ -312,22 +236,18 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
     {
         try
         {
-            string? text;
-            if (_localLibrarySettings.AdvancedMusicHistoryStorage)
-            {
-                var file = await ApplicationData.Current.LocalCacheFolder.TryGetItemAsync(MemoryFileName);
-                text = file is StorageFile storageFile
-                    ? await FileIO.ReadTextAsync(storageFile)
-                    : null;
-            }
-            else
-            {
-                text = ApplicationData.Current.LocalSettings.Values[MemorySettingsKey]?.ToString();
-            }
+            var data = ApplicationData.Current;
+            var file = await data.LocalCacheFolder.TryGetItemAsync(MemoryFileName);
+            var text = file is StorageFile storageFile
+                ? await FileIO.ReadTextAsync(storageFile)
+                : data.LocalSettings.Values[MemorySettingsKey] as string;
+            if (!string.IsNullOrWhiteSpace(text))
+                return JsonDefaults.Deserialize<PlaybackMemoryState>(text);
 
-            return string.IsNullOrWhiteSpace(text)
-                ? null
-                : JsonSerializer.Deserialize<PlaybackMemoryState>(text, JsonDefaults.Options);
+            var legacy = await data.LocalCacheFolder.TryGetItemAsync("songPlayHistory");
+            return ParseLegacyQueue(legacy is StorageFile snapshot
+                ? await FileIO.ReadTextAsync(snapshot)
+                : data.LocalSettings.Values["curPlayingListHistory"] as string);
         }
         catch
         {
@@ -335,27 +255,28 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
         }
     }
 
-    private async Task<PlaybackMemoryState?> ReadLegacyStateAsync()
+    internal static PlaybackMemoryState? ParseLegacyQueue(string? text)
     {
-        var legacy = await _history.GetCurrentPlayingListHistoryStateAsync().ConfigureAwait(false);
-        if (legacy.Songs.Count == 0)
-            return null;
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var index = 0;
+        IEnumerable<string> ids;
+        if (text.TrimStart() is [ '[' or '{', .. ])
+        {
+            using var document = JsonDocument.Parse(text);
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                if (root.TryGetProperty("currentIndex", out var position))
+                    position.TryGetInt32(out index);
+                if (!root.TryGetProperty("songIds", out root)) return null;
+            }
+            ids = root.EnumerateArray().Select(id => id.ToString()).ToArray();
+        }
+        else ids = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
 
-        var currentIndex = legacy.CurrentIndex >= 0 && legacy.CurrentIndex < legacy.Songs.Count
-            ? legacy.CurrentIndex
-            : 0;
-
-        return new PlaybackMemoryState(
-            StateVersion,
-            null,
-            null,
-            null,
-            legacy.Songs.Select(CreateIdentity).ToList(),
-            CreateIdentity(legacy.Songs[currentIndex]),
-            currentIndex,
-            0,
-            _playbackSettings.ActiveStrategyId,
-            DateTimeOffset.UtcNow);
+        var items = ids.Select(id => new PlaybackItemIdentity("ncm", NeteaseTypeIds.SingleSong,
+            id.StartsWith(NeteaseTypeIds.SingleSong, StringComparison.Ordinal) ? id[2..] : id)).ToList();
+        return new PlaybackMemoryState(StateVersion, items, items.ElementAtOrDefault(index), index, 0);
     }
 
     private void State_PropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -373,8 +294,7 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
         }
         else if (e.PropertyName is not nameof(PlaybackStateService.NowPlayingProviderItem)
                  and not nameof(PlaybackStateService.NowPlayingIndex)
-                 and not nameof(PlaybackStateService.QueueRevision)
-                 and not nameof(PlaybackStateService.ActiveStrategyId))
+                 and not nameof(PlaybackStateService.QueueRevision))
         {
             return;
         }
@@ -416,7 +336,7 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
             song.ProviderId ?? string.Empty,
             song.TypeId ?? string.Empty,
             song.ActualId ?? string.Empty,
-            song.ProviderId == LocalPlaybackProvider.ProviderIdValue ? song.ActualId : null);
+            (song as NeteaseRadioProgram)?.MainSong?.ActualId);
     }
 
     private static int FindQueueIndex(IReadOnlyList<SingleSongBase> queue, PlaybackItemIdentity? identity)
@@ -441,11 +361,6 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
                && string.Equals(song.ActualId, identity.ActualId, StringComparison.Ordinal);
     }
 
-    private static string CreateKey(string? providerId, string? typeId, string? actualId)
-    {
-        return $"{providerId ?? string.Empty}\u001f{typeId ?? string.Empty}\u001f{actualId ?? string.Empty}";
-    }
-
     private static TimeSpan GetRestorePosition(long positionMilliseconds, long durationMilliseconds)
     {
         if (positionMilliseconds <= 0)
@@ -456,60 +371,5 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
             return TimeSpan.Zero;
 
         return TimeSpan.FromMilliseconds(positionMilliseconds);
-    }
-
-    private static bool TryParseSource(PlaybackMemoryState memory, out SongListQueueScopeKind kind, out string id)
-    {
-        if (!string.IsNullOrWhiteSpace(memory.SourceKind)
-            && Enum.TryParse(memory.SourceKind, out kind)
-            && !string.IsNullOrWhiteSpace(memory.SourceId))
-        {
-            id = memory.SourceId;
-            return IsRestorableKind(kind);
-        }
-
-        return TryParseSource(memory.PlaySourceId, out kind, out id);
-    }
-
-    private static bool TryParseSource(string? playSourceId, out SongListQueueScopeKind kind, out string id)
-    {
-        kind = default;
-        id = string.Empty;
-
-        if (string.IsNullOrWhiteSpace(playSourceId) || playSourceId.Length < 3)
-            return false;
-
-        var prefix = playSourceId[..2];
-        id = playSourceId[2..];
-        kind = prefix switch
-        {
-            QueueSourcePrefixes.Playlist => SongListQueueScopeKind.Playlist,
-            QueueSourcePrefixes.Album => SongListQueueScopeKind.Album,
-            QueueSourcePrefixes.Radio => SongListQueueScopeKind.Radio,
-            QueueSourcePrefixes.DailyRecommend => SongListQueueScopeKind.DailyRecommend,
-            _ => default
-        };
-
-        return IsRestorableKind(kind) && !string.IsNullOrWhiteSpace(id);
-    }
-
-    private static string? BuildPlaySourceId(SongListQueueScopeKind kind, string id)
-    {
-        return kind switch
-        {
-            SongListQueueScopeKind.Playlist => QueueSourcePrefixes.Playlist + id,
-            SongListQueueScopeKind.Album => QueueSourcePrefixes.Album + id,
-            SongListQueueScopeKind.Radio => QueueSourcePrefixes.Radio + id,
-            SongListQueueScopeKind.DailyRecommend => QueueSourcePrefixes.DailyRecommend + id,
-            _ => null
-        };
-    }
-
-    private static bool IsRestorableKind(SongListQueueScopeKind kind)
-    {
-        return kind is SongListQueueScopeKind.Playlist
-            or SongListQueueScopeKind.Album
-            or SongListQueueScopeKind.Radio
-            or SongListQueueScopeKind.DailyRecommend;
     }
 }
