@@ -19,6 +19,7 @@
             </Grid.RowDefinitions>
             <muxc:TeachingTip
                 x:Name="TheTeachingTip"
+                ActionButtonClick="TheTeachingTip_OnActionButtonClick"
                 Title="一个弹窗, 两个弹窗, 三个弹窗, 四个弹窗...zzzzzz"
                 CloseButtonClick="TheTeachingTip_OnCloseButtonClick"
                 IsLightDismissEnabled="False"

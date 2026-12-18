@@ -21,7 +21,6 @@ using HyPlayer.Domain.Settings;
 using HyPlayer.Features.Account.Services;
 using HyPlayer.Features.Album;
 using HyPlayer.Features.Artist;
-using HyPlayer.Features.Comments;
 using HyPlayer.Features.Downloads;
 using HyPlayer.Features.Home;
 using HyPlayer.Features.Library;
@@ -30,7 +29,6 @@ using HyPlayer.Features.Playlist;
 using HyPlayer.Features.Radio;
 using HyPlayer.Features.Settings;
 using HyPlayer.Features.User;
-using HyPlayer.Features.Video;
 using HyPlayer.Features.Welcome;
 using HyPlayer.Platform.Diagnostics;
 using HyPlayer.Platform.Serialization;
@@ -58,16 +56,11 @@ public sealed partial class TestPage : Page
     {
         [typeof(AlbumPage)] = "97767168",
         [typeof(ArtistPage)] = "159692",
-        [typeof(Comments)] = "sg211277",
-        // [typeof(CompactPlayerPage)] = null, // need new app window
         [typeof(DownloadPage)] = null,
         [typeof(ExpandedPlayer.ExpandedPlayer)] = null,
-        [typeof(HistoryPage)] = null,
         [typeof(HomePage)] = null,
-        [typeof(LocalMusicPage)] = null,
         [typeof(Me)] = null,
         [typeof(MusicCloudPage)] = null,
-        [typeof(MVPage)] = "14417823",
         [typeof(PageFavorite)] = null,
         [typeof(RadioPage)] = "793914432",
         [typeof(Features.Search.Search)] = "初音未来",
@@ -176,7 +169,7 @@ public sealed partial class TestPage : Page
             CurrentSong = state.NowPlayingSnapshot,
             CurrentPlaySource = playCore.PlaySourceId,
             CurrentUser = _auth.CurrentUser is not null
-                ? new CommentUserInfo
+                ? new UserInfo
                 {
                     ActualId = _auth.CurrentUser.ActualId,
                     Name = _auth.CurrentUser.Name,
@@ -211,7 +204,7 @@ public sealed partial class TestPage : Page
     {
         try
         {
-            using var _ = JsonDocument.Parse(TbAdditionalApiParameters.Text);
+            using var additionalParameters = JsonDocument.Parse(TbAdditionalApiParameters.Text);
             _apiSettings.ApiAdditionalParametersJson = TbAdditionalApiParameters.Text;
             _providerAdditionalConfiguration.ImportAdditionalConfiguration(TbAdditionalApiParameters.Text);
             var authService = Ioc.Default.GetRequiredService<IAuthService>();

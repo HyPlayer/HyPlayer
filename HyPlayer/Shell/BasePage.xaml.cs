@@ -5,12 +5,15 @@ using Windows.UI.Core;
 using Windows.UI.ViewManagement;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Media;
 using Windows.UI.Xaml.Navigation;
 using CommunityToolkit.Mvvm.DependencyInjection;
 using HyPlayer.Domain.Settings;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.Features.Settings.Services;
+using HyPlayer.Platform.Runtime;
 using HyPlayer.Platform.Runtime.Background;
+using HyPlayer.Platform.Xaml;
 using HyPlayer.Shell.Input;
 using HyPlayer.Shell.Login;
 using HyPlayer.Shell.Navigation;
@@ -45,12 +48,14 @@ public sealed partial class BasePage : Page
     private readonly HyPlayer.Domain.Settings.UISettings _setting =
         Ioc.Default.GetRequiredService<HyPlayer.Domain.Settings.UISettings>();
     private readonly IShellHostStateService _shellHost = Ioc.Default.GetRequiredService<IShellHostStateService>();
+    private readonly PlaybackSurfaceStore _surfaceStore = Ioc.Default.GetRequiredService<PlaybackSurfaceStore>();
     private readonly IBackgroundTaskRunner _taskRunner = Ioc.Default.GetRequiredService<IBackgroundTaskRunner>();
     private readonly ITeachingTipService _teachingTip = Ioc.Default.GetRequiredService<ITeachingTipService>();
 
     public BasePage()
     {
         InitializeComponent();
+        if (!Windows.ApplicationModel.Package.Current.Id.Name.EndsWith(".Dev")) AppTitleBar.Subtitle = string.Empty;
         _shellHost.AppTitleBar = AppTitleBar;
         _teachingTip.Tip = TheTeachingTip;
 
@@ -88,7 +93,10 @@ public sealed partial class BasePage : Page
     private void CoreWindow_KeyDown(CoreWindow sender, KeyEventArgs args)
     {
         if (args.VirtualKey == VirtualKey.Escape)
+        {
+            if (_surfaceStore.IsExpanded && _surfaceStore.RequestEscape()) return;
             CollapseExpandedPlayerIfNeeded();
+        }
     }
 
     private bool CollapseExpandedPlayerIfNeeded()
@@ -114,11 +122,18 @@ public sealed partial class BasePage : Page
                 DefaultButton = ContentDialogButton.Primary
             };
             dialog.CloseButtonClick += (_, _) => _ = ApplicationView.GetForCurrentView().TryConsolidateAsync();
+            dialog.PrimaryButtonClick += (_, _) => _setting.DisablePopUp = true;
             _ = dialog.ShowAsync();
         }
 
         _ = UpdateManager.PopupVersionCheck(true);
+        _taskRunner.Forget(FolderAccessGuard.CheckSavedFoldersAsync(), "check saved folder access");
         _ = _loginService.TryLoadSavedLoginAsync();
+    }
+
+    private void TheTeachingTip_OnActionButtonClick(TeachingTip sender, object args)
+    {
+        _teachingTip.InvokeAction();
     }
 
     private void TheTeachingTip_OnCloseButtonClick(TeachingTip sender, object args)

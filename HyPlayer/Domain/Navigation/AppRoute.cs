@@ -13,7 +13,6 @@ public abstract record AppRoute
             {
                 "al" => new Album(value[2..]),
                 "ar" => new Artist(value[2..]),
-                "ml" => new MV(value[2..]),
                 "ns" => new Song(value[2..]),
                 "pl" => new Playlist(value[2..]),
                 "rd" => new Radio(value[2..]),
@@ -42,23 +41,26 @@ public abstract record AppRoute
 
     public sealed record Favorite : AppRoute;
 
-    public sealed record History : AppRoute;
 
     public sealed record Home : AppRoute;
 
     public sealed record LikedSongs : AppRoute;
 
-    public sealed record LocalMusic : AppRoute;
+    public sealed record ListenTogether : AppRoute;
+
 
     public sealed record Me(string? UserId = null) : AppRoute;
 
     public sealed record MusicCloud : AppRoute;
 
-    public sealed record MV(string Id) : AppRoute;
 
     public sealed record Playlist(string Id) : AppRoute;
 
+    public sealed record PodcastEpisodes(string Kind) : AppRoute;
+
     public sealed record Radio(string Id) : AppRoute;
+
+    public sealed record Downloads : AppRoute;
 
     public sealed record Settings : AppRoute;
 
