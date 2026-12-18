@@ -5,16 +5,13 @@ using System.Threading.Tasks;
 using Windows.UI.Xaml.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using HyPlayer.Application.Loading;
 using HyPlayer.Application.Notifications;
-using HyPlayer.Domain.Comments;
-using HyPlayer.Domain.Settings;
 using HyPlayer.Platform.Runtime.Background;
-using HyPlayer.Platform.Storage.Cache;
 using HyPlayer.PlayCore.Abstraction.Interfaces.ProvidableItem;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
 using HyPlayer.PlayCore.Abstraction.Models;
 using HyPlayer.PlayCore.Abstraction.Models.Containers;
-using HyPlayer.Shell.Navigation.Services;
 
 namespace HyPlayer.Features.Album;
 
@@ -23,9 +20,7 @@ public partial class AlbumPageViewModel : ObservableObject
     private readonly IContainerItemManagementProvidable _containerItemManagement;
     private readonly IProvidableItemProvidable _itemProvider;
     private readonly IProviderKnownTypeIds _knownTypeIds;
-    private readonly INavigationService _navigation;
     private readonly INotificationService _notification;
-    private readonly UISettings _setting;
     private readonly IBackgroundTaskRunner _taskRunner;
     private Task<AlbumBase> _providerAlbumTask;
     private string _providerAlbumTaskId;
@@ -34,19 +29,19 @@ public partial class AlbumPageViewModel : ObservableObject
         IProvidableItemProvidable itemProvider,
         IProviderKnownTypeIds knownTypeIds,
         IContainerItemManagementProvidable containerItemManagement,
-        UISettings setting,
         INotificationService notification,
-        INavigationService navigation,
-        IBackgroundTaskRunner taskRunner)
+        IBackgroundTaskRunner taskRunner,
+        ILoadEnvironment loadEnvironment)
     {
+        PageLoad = new LoadState("专辑", loadEnvironment) { EmptyText = "没有找到这张专辑" };
         _itemProvider = itemProvider;
         _knownTypeIds = knownTypeIds;
         _containerItemManagement = containerItemManagement;
-        _setting = setting;
         _notification = notification;
-        _navigation = navigation;
         _taskRunner = taskRunner;
     }
+
+    public LoadState PageLoad { get; }
 
     [ObservableProperty] public partial AlbumBase Album { get; set; }
 
@@ -64,25 +59,23 @@ public partial class AlbumPageViewModel : ObservableObject
 
     public async Task LoadAlbumDynamic(string albumId)
     {
-        var album = await SimpleCacher.GetOrCreateCacheAsync(CacheType.AlbumDynamic, albumId,
-            async () => { return await LoadProviderAlbumAsync(albumId); });
+            var album = await LoadProviderAlbumAsync(albumId);
 
         if (album is not null) Subscribed = album is IHasLibraryState { IsInCurrentUserLibrary: true };
     }
 
-    public async Task LoadAlbumInfo(string albumId)
+    public Task LoadAlbumInfo(string albumId)
     {
-        try
+        return PageLoad.RunAsync(async cancellationToken =>
         {
-            var providerAlbum = await SimpleCacher.GetOrCreateCacheAsync(CacheType.AlbumInfo, albumId, async () =>
-                await LoadProviderAlbumAsync(albumId));
+                var providerAlbum = await LoadProviderAlbumAsync(albumId);
 
-            if (providerAlbum is null) return;
+            if (providerAlbum is null) return false;
 
             Album = providerAlbum;
-            if (!_setting.NoImage && await GetCoverUriAsync(Album) is { } coverUri)
+            if (await GetCoverUriAsync(Album) is { } coverUri)
                 SourceImage = new BitmapImage(coverUri);
-            else SourceImage = new BitmapImage(new Uri("/Assets/icon.png"));
+            else SourceImage = new BitmapImage(new Uri("ms-appx:///Assets/icon.png"));
 
             var artists = providerAlbum is IHasCreators creatorsProvider
                 ? await creatorsProvider.GetCreatorsAsync()
@@ -98,17 +91,8 @@ public partial class AlbumPageViewModel : ObservableObject
             PublishTime = providerAlbum is IHasPublishTime publishTimeProvider
                 ? publishTimeProvider.PublishTime
                 : 0;
-        }
-        catch (Exception ex)
-        {
-            _notification.ShowMessage(ex.Message, (ex.InnerException ?? new Exception()).Message);
-        }
-    }
-
-    [RelayCommand]
-    private void NavigateComment()
-    {
-        _navigation.Navigate(typeof(Comments.Comments), CommentTarget.Album(Album.ActualId));
+            return true;
+        });
     }
 
     [RelayCommand]
@@ -127,7 +111,7 @@ public partial class AlbumPageViewModel : ObservableObject
 
     private async Task<AlbumBase> LoadProviderAlbumAsync(string albumId)
     {
-        if (_providerAlbumTask is not null && _providerAlbumTaskId == albumId)
+        if (_providerAlbumTask is { IsFaulted: false, IsCanceled: false } && _providerAlbumTaskId == albumId)
             return await _providerAlbumTask;
 
         _providerAlbumTaskId = albumId;
@@ -137,11 +121,7 @@ public partial class AlbumPageViewModel : ObservableObject
 
     private async Task<AlbumBase> LoadProviderAlbumCoreAsync(string albumId)
     {
-        if (await _itemProvider.GetProvidableItemByIdAsync(_knownTypeIds.AlbumTypeId + albumId) is AlbumBase album)
-            return album;
-
-        _notification.ShowMessage("获取专辑信息失败", "未能从提供程序加载专辑");
-        return null;
+        return await _itemProvider.GetProvidableItemByIdAsync(_knownTypeIds.AlbumTypeId + albumId) as AlbumBase;
     }
 
     private static async Task<Uri?> GetCoverUriAsync(AlbumBase album)
