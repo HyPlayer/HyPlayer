@@ -1,7 +1,12 @@
 name: Release Build
 
 on:
-  - workflow_dispatch
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: '发布说明，留空时使用本次构建的提交链接'
+        type: string
+        required: false
 
 jobs:       
   build:
@@ -12,6 +17,7 @@ jobs:
     runs-on: windows-2025-vs2026  # For a list of available runner types, refer to
                              # https://help.github.com/en/actions/reference/workflow-syntax-for-github-actions#jobsjob_idruns-on
     env:
+      RELEASE_NOTES: ${{ inputs.release_notes || format('{0}/{1}/commit/{2}', github.server_url, github.repository, github.sha) }}
       Solution_Name: HyPlayer.slnx                       # Replace with your solution name, i.e. MyWpfApp.sln.
       Wap_Project_Directory: HyPlayer.Package    # Replace with the Wap project directory relative to the solution, i.e. MyWpfApp.Package.
       Wap_Project_Path: HyPlayer.Package\HyPlayer.Package.wapproj                   # Replace with the path to your Wap project, i.e. MyWpf.App.Package\MyWpfApp.Package.wapproj.
@@ -131,7 +137,7 @@ jobs:
         name: "HyPlayer Release Build ${{ env.VERSION }}"
         replacesArtifacts: true
         draft: true
-        bodyFile: CHANGELOG_RELEASE.md
+        body: ${{ env.RELEASE_NOTES }}
         tag: "${{ env.VERSION }}"
         
     - name: Upload to Server - x64
@@ -160,8 +166,6 @@ jobs:
               -Method PUT `
               -Headers $headers `
               -InFile $BUNDLEPATH
-          $changelog = Get-Content CHANGELOG_RELEASE.md -Raw -Encoding UTF8 | Out-String
-          Write-Host $changelog
 
     - name: Upload to Server - arm64
       shell: pwsh
@@ -189,14 +193,12 @@ jobs:
               -Method PUT `
               -Headers $headers `
               -InFile $BUNDLEPATH
-          $changelog = Get-Content CHANGELOG_RELEASE.md -Raw -Encoding UTF8 | Out-String
-          Write-Host $changelog
           $bodyObject = @{
             channels = @(2,3)
             version  = $VERSION
             authKey  = "${{ secrets.SERVER_API_KEY }}"
             date     = (Get-Date -Format o)
-            note     = $changelog
+            note     = $env:RELEASE_NOTES
             url      = "https://hyplayer.raspberrykan.dev"
           }
           $body = $bodyObject | ConvertTo-Json -Compress -EscapeHandling EscapeNonAscii
