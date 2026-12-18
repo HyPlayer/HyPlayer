@@ -6,15 +6,22 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Media;
+using Windows.Media.Audio;
 using AsyncAwaitBestPractices;
 using Depository.Abstraction.Interfaces;
 using Depository.Abstraction.Interfaces.NotificationHub;
+using HyPlayer.Application.Notifications;
 using HyPlayer.Application.Threading;
+using HyPlayer.Domain;
 using HyPlayer.Domain.Settings;
 using HyPlayer.Features.Lyrics.Services;
 using HyPlayer.Features.Netease.Legacy;
 using HyPlayer.Features.Playback.Transitions;
+using HyPlayer.Features.Settings.Services;
+using HyPlayer.NeteaseProvider.Models;
+using HyPlayer.Platform.Network;
 using HyPlayer.Platform.Playback.AudioServices;
+using HyPlayer.Platform.Runtime;
 using HyPlayer.Platform.Runtime.Background;
 using HyPlayer.PlayCore.Abstraction;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
@@ -40,31 +47,42 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
 {
     private readonly ChopinAudioService _audioService;
 
+    private static readonly TimeSpan _resumeFadeIn = TimeSpan.FromMilliseconds(220);
+    private static readonly TimeSpan _pauseFadeOut = TimeSpan.FromMilliseconds(180);
+    private static readonly TimeSpan _switchFadeIn = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan _switchFadeOut = TimeSpan.FromMilliseconds(140);
+    private static readonly TimeSpan _switchFadeOutLimit = TimeSpan.FromMilliseconds(400);
+    private static readonly TimeSpan _minimumPreloadDuration = TimeSpan.FromSeconds(30);
+
     private readonly SemaphoreSlim _autoSkipLock = new(1, 1);
     private readonly SemaphoreSlim _initializeGate = new(1, 1);
     private readonly ILyricService _lyricService;
-    private readonly IReadOnlyList<IMusicResourceProvidable> _musicResourceProviders;
+    private readonly INotificationService _notification;
     private readonly IPlaybackNotificationService _playbackNotification;
+    private readonly PlaybackRestriction _restriction;
     private readonly PlayCoreBase _playCore;
     private readonly INotificationHub _playCoreNotificationHub;
 
     private readonly IPlayer _player;
     private readonly PlaybackSettings _playbackSettings;
-    private readonly LastFMSettings _lastFmSettings;
     private readonly SmtcPlaybackCommandDispatcher _smtcCommandDispatcher;
     private readonly PlaybackStateService _state;
     private readonly IBackgroundTaskRunner _taskRunner;
     private readonly SemaphoreSlim _transitionGate = new(1, 1);
+    private readonly SemaphoreSlim _prepareGate = new(1, 1);
     private readonly IReadOnlyDictionary<string, ITrackTransition> _transitions;
     private readonly IUIThreadDispatcher _uiThreadDispatcher;
     private ITrackTransition _activeTransition;
     private IPlaybackSource? _currentSource;
-    private bool _disposed;
-    private bool _initialized;
-    private long _lastScrobbledGeneration = -1;
-    private CancellationTokenSource? _lyricCts;
-    private CancellationTokenSource? _playbackCts;
+    private SingleSongBase? _loadedSong;
     private long _playbackGeneration;
+    private volatile bool _disposed;
+    private readonly Lock _disposeGate = new();
+    private TaskCompletionSource? _disposeCompletion;
+    private bool _initialized;
+    private CancellationTokenSource? _lyricCts;
+    private OwnedCancellation? _playbackCts;
+    private int _trackLoadingDepth;
     private SystemMediaTransportControls? _smtc;
     private bool _smtcSubscribed;
 
@@ -72,7 +90,6 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     ///     创建 <see cref="PlaybackControlService" /> 实例。
     /// </summary>
     /// <param name="player">底层音频播放器（AudioGraphPlayer）</param>
-    /// <param name="mediaSourceService">媒体源路由服务</param>
     /// <param name="state">播放状态中心</param>
     /// <param name="setting">应用设置</param>
     public PlaybackControlService(
@@ -81,37 +98,36 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         INotificationHub playCoreNotificationHub,
         PlaybackStateService state,
         PlaybackSettings playbackSettings,
-        LastFMSettings lastFmSettings,
         ILyricService lyricService,
         IUIThreadDispatcher uiThreadDispatcher,
         IPlaybackNotificationService playbackNotification,
         IBackgroundTaskRunner taskRunner,
-        IEnumerable<IMusicResourceProvidable> musicResourceProviders,
         ChopinAudioService audioService,
-        IEnumerable<ITrackTransition> transitions)
+        IEnumerable<ITrackTransition> transitions,
+        INotificationService notification,
+        PlaybackRestriction restriction)
     {
+        _restriction = restriction ?? throw new ArgumentNullException(nameof(restriction));
+        _notification = notification ?? throw new ArgumentNullException(nameof(notification));
         _player = player ?? throw new ArgumentNullException(nameof(player));
         _playCore = playCore ?? throw new ArgumentNullException(nameof(playCore));
         _playCoreNotificationHub =
             playCoreNotificationHub ?? throw new ArgumentNullException(nameof(playCoreNotificationHub));
         _state = state ?? throw new ArgumentNullException(nameof(state));
         _playbackSettings = playbackSettings ?? throw new ArgumentNullException(nameof(playbackSettings));
-        _lastFmSettings = lastFmSettings ?? throw new ArgumentNullException(nameof(lastFmSettings));
         _lyricService = lyricService ?? throw new ArgumentNullException(nameof(lyricService));
         _uiThreadDispatcher = uiThreadDispatcher ?? throw new ArgumentNullException(nameof(uiThreadDispatcher));
         _playbackNotification = playbackNotification ?? throw new ArgumentNullException(nameof(playbackNotification));
         _taskRunner = taskRunner ?? throw new ArgumentNullException(nameof(taskRunner));
-        _musicResourceProviders = musicResourceProviders?.ToList() ??
-                                  throw new ArgumentNullException(nameof(musicResourceProviders));
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _transitions = transitions?.ToDictionary(transition => transition.Id)
                        ?? throw new ArgumentNullException(nameof(transitions));
-        _activeTransition = _transitions.TryGetValue(_playbackSettings.TransitionId, out var transition)
+        _activeTransition = _transitions.TryGetValue(EffectiveTransitionId, out var transition)
             ? transition
             : _transitions["dir"];
         _smtcCommandDispatcher = new SmtcPlaybackCommandDispatcher(
-            PlayCoreAfterInitializationAsync,
-            PauseCoreAsync,
+            PlayWithIntentAsync,
+            PauseWithIntentAsync,
             () => MoveNextAndPlayAsync(true),
             MovePreviousAndPlayAsync);
         _state.ActiveTransitionId = _activeTransition.Id;
@@ -131,38 +147,69 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
 
     public async Task MoveNextAndPlayAsync(bool userInitiated)
     {
-        await MoveNextAndPlayAsync(userInitiated, true).ConfigureAwait(false);
+        if (userInitiated && !_restriction.Allows(PlaybackRequest.SkipTrack)) return;
+        var operation = BeginPlaybackOperation();
+        try
+        {
+            await MoveNextAndPlayAsync(
+                    userInitiated,
+                    true,
+                    operation.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            CompletePlaybackOperation(operation);
+        }
     }
 
     public async Task MovePreviousAndPlayAsync()
     {
-        await _transitionGate.WaitAsync().ConfigureAwait(false);
+        if (!_restriction.Allows(PlaybackRequest.SkipTrack)) return;
+        var operation = BeginPlaybackOperation();
         try
         {
-            await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
-            if ((await _playCore.GetPlaylistAsync().ConfigureAwait(false)).Count == 0)
-                return;
+            await _transitionGate.WaitAsync(operation.Token).ConfigureAwait(false);
+            try
+            {
+                await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+                if ((await _playCore.GetPlaylistAsync(operation.Token).ConfigureAwait(false)).Count == 0)
+                    return;
 
-            await _playCore.MovePreviousAsync().ConfigureAwait(false);
-            if (_playCore.CurrentSong is { } song)
-                await LoadAndPlayCoreAsync(song, true, false, CancellationToken.None).ConfigureAwait(false);
+                await _playCore.MovePreviousAsync(operation.Token).ConfigureAwait(false);
+                if (_playCore.CurrentSong is { } song)
+                    await LoadAndPlayCoreAsync(song, true, false, operation.Token, true).ConfigureAwait(false);
+            }
+            finally
+            {
+                _transitionGate.Release();
+            }
+        }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested)
+        {
         }
         finally
         {
-            _transitionGate.Release();
+            CompletePlaybackOperation(operation);
         }
     }
 
-    private async Task MoveNextAndPlayAsync(bool userInitiated, bool repeatSingleOnAutoAdvance)
+    private async Task MoveNextAndPlayAsync(
+        bool userInitiated,
+        bool repeatSingleOnAutoAdvance,
+        CancellationToken ct)
     {
-        await _transitionGate.WaitAsync().ConfigureAwait(false);
+        await _transitionGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
             await MoveNextAndPlayCoreAsync(
                     userInitiated,
                     repeatSingleOnAutoAdvance,
-                    CancellationToken.None)
+                    ct)
                 .ConfigureAwait(false);
         }
         finally
@@ -176,7 +223,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         bool repeatSingleOnAutoAdvance,
         CancellationToken ct)
     {
-        var queue = await _playCore.GetPlaylistAsync().ConfigureAwait(false);
+        var queue = await _playCore.GetPlaylistAsync(ct).ConfigureAwait(false);
         if (queue.Count == 0)
             return;
 
@@ -184,34 +231,47 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         {
             var currentIndex = _state.NowPlayingIndex >= 0
                 ? _state.NowPlayingIndex
-                : await _playCore.GetCurrentIndexAsync().ConfigureAwait(false);
+                : await _playCore.GetCurrentIndexAsync(ct).ConfigureAwait(false);
             if (currentIndex + 1 >= queue.Count)
+            {
+                ct.ThrowIfCancellationRequested();
                 await PersonalFM.AppendMoreTracksAsync().ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+            }
         }
 
-        if (_playCore.ActivePlayModeId == "ltg" && ListenTogetherManager.Instance?.ServerNextIndex is { } serverIndex)
-        {
-            ListenTogetherManager.Instance.ServerNextIndex = null;
-            await _playCore.MovePointerToIndexAsync(serverIndex).ConfigureAwait(false);
-        }
-        else if (repeatSingleOnAutoAdvance
+        if (repeatSingleOnAutoAdvance
                  && _playCore.ActivePlayModeId == "sgl"
                  && _state.NowPlayingProviderItem is not null
                  && !userInitiated)
         {
-            await _playCore.SeekAsync(0, ct).ConfigureAwait(false);
-            SeekRequested?.Invoke(this, new SeekRequestedEventArgs(TimeSpan.Zero));
-            await _playCore.PlayAsync(ct).ConfigureAwait(false);
-            CaptureCurrentPlaybackIdentity();
+            await RestartCurrentSongAsync(ct).ConfigureAwait(false);
             return;
         }
         else
         {
-            await _playCore.MoveNextAsync().ConfigureAwait(false);
+            var previous = _playCore.CurrentSong;
+            await _playCore.MoveNextAsync(ct).ConfigureAwait(false);
+            if (queue.Count == 1
+                && _state.NowPlayingProviderItem is not null
+                && _playCore.CurrentPlayingTicket is not null
+                && SameSong(previous, _playCore.CurrentSong))
+            {
+                await RestartCurrentSongAsync(ct).ConfigureAwait(false);
+                return;
+            }
         }
 
         if (_playCore.CurrentSong is { } song)
-            await LoadAndPlayCoreAsync(song, true, false, ct).ConfigureAwait(false);
+            await LoadAndPlayCoreAsync(song, true, false, ct, userInitiated).ConfigureAwait(false);
+    }
+
+    private async Task RestartCurrentSongAsync(CancellationToken ct)
+    {
+        await _playCore.SeekAsync(0, ct).ConfigureAwait(false);
+        SeekRequested?.Invoke(this, new SeekRequestedEventArgs(TimeSpan.Zero));
+        await _playCore.PlayAsync(ct).ConfigureAwait(false);
+        CaptureCurrentPlaybackIdentity();
     }
 
     private async Task<TransitionPreparedTrack?> PrepareNextCoreAsync(
@@ -231,17 +291,42 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         }
 
         if (queue.Count == 0 || currentIndex < 0)
+        {
             return null;
+        }
 
         var queueRevision = _state.QueueRevision;
         var nextIndex = (currentIndex + 1) % queue.Count;
         var nextSong = await _playCore.GetSongAtAsync(nextIndex, ct).ConfigureAwait(false);
         if (nextSong is null)
+        {
             return null;
+        }
 
-        var ticket = await _playCore.PreparePlaybackAsync(nextSong, ct).ConfigureAwait(false);
-        if (ticket is null)
+        if (nextIndex == currentIndex || SameSong(nextSong, context.Song))
+        {
             return null;
+        }
+
+        PreparedPlaybackTicket? ticket = null;
+        IPlaybackSource? incomingSource;
+        await _prepareGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _audioService.TakeLastPreparedSource();
+            ticket = await _playCore.PreparePlaybackAsync(nextSong, ct).ConfigureAwait(false);
+            incomingSource = _audioService.TakeLastPreparedSource();
+        }
+        finally
+        {
+            _prepareGate.Release();
+        }
+
+        if (ticket is null)
+        {
+            return null;
+        }
+
         if (queueRevision != _state.QueueRevision
             || !IsCurrentGeneration(context.Source, context.Generation))
         {
@@ -255,9 +340,23 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             Ticket = ticket,
             Generation = context.Generation,
             Source = context.Source,
+            IncomingSource = incomingSource,
             CurrentIndex = currentIndex,
             QueueRevision = queueRevision
         };
+    }
+
+    private async Task<SingleSongBase?> PeekNextCoreAsync(TrackTransitionContext context, CancellationToken ct)
+    {
+        if (!IsCurrentGeneration(context.Source, context.Generation) || !context.CanPreload)
+            return null;
+
+        var queue = await _playCore.GetOrderedPlaylistAsync(ct).ConfigureAwait(false);
+        var currentIndex = await _playCore.GetCurrentIndexAsync(ct).ConfigureAwait(false);
+        if (queue.Count < 2 || currentIndex < 0)
+            return null;
+
+        return await _playCore.GetSongAtAsync((currentIndex + 1) % queue.Count, ct).ConfigureAwait(false);
     }
 
     private async Task<PreparedPlaybackPromotion?> PromoteCoreAsync(
@@ -310,29 +409,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         CaptureCurrentPlaybackIdentity();
         _state.IsPlaying = true;
 
-        if (_lastFmSettings.LastFMScrobble
-            && oldSong is not null
-            && _lastScrobbledGeneration != prepared.Generation)
-        {
-            _lastScrobbledGeneration = prepared.Generation;
-            _taskRunner.Forget(
-                ScrobbleSafeAsync(oldSong),
-                "scrobble cross-faded track");
-        }
-
         return promotion;
-    }
-
-    private async Task ScrobbleSafeAsync(SingleSongBase song)
-    {
-        try
-        {
-            await _playbackNotification.ScrobbleAsync(song).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            Debug.WriteLine($"Last.fm scrobble failed: {ex}");
-        }
     }
 
     private static bool SameSong(SingleSongBase? left, SingleSongBase? right)
@@ -408,6 +485,41 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
                 true,
                 ct);
         }
+
+        public Task<bool> RampVolumeAsync(IPlaybackSource source, double targetVolume, TimeSpan duration)
+        {
+            return _owner._audioService.RampVolumeAsync(source, targetVolume, duration);
+        }
+
+        public double GetVolume(IPlaybackSource source)
+        {
+            return _owner._audioService.GetVolume(source);
+        }
+
+        public Task<SingleSongBase?> PeekNextAsync(TrackTransitionContext context, CancellationToken ct)
+        {
+            return _owner.PeekNextCoreAsync(context, ct);
+        }
+
+        public void SetTransitioning(bool transitioning)
+        {
+            _owner._state.IsTransitioning = transitioning;
+        }
+
+        public async Task<bool> TryRunExclusiveAsync(Func<Task> work)
+        {
+            if (!await _owner._transitionGate.WaitAsync(0).ConfigureAwait(false))
+                return false;
+            try
+            {
+                await work().ConfigureAwait(false);
+                return true;
+            }
+            finally
+            {
+                _owner._transitionGate.Release();
+            }
+        }
     }
 
     #region IPlaybackControlService
@@ -417,6 +529,8 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
 
     /// <inheritdoc />
     public TimeSpan Position => _state.Position;
+
+    private string EffectiveTransitionId => _playbackSettings.TransitionId;
 
     public async Task SetTransitionAsync(string transitionId, CancellationToken ct = default)
     {
@@ -428,7 +542,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         {
             await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
             _activeTransition = transition;
-            _state.ActiveTransitionId = transition.Id;
+            _state.ActiveTransitionId = _activeTransition.Id;
         }
         finally
         {
@@ -438,6 +552,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
 
     public async Task SetPlayModeAsync(string playModeId, CancellationToken ct = default)
     {
+        if (!_restriction.Allows(PlaybackRequest.ChangePlayMode)) return;
         await _transitionGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -542,13 +657,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             if (_initialized)
                 return;
 
-            await _player.InitializePlayer(new AudioGraphAudioSetting
-            {
-                DefaultDeviceId = _playbackSettings.AudioRenderDevice,
-                OutputVolume = _playbackSettings.Volume / 100d,
-                AutoFallback = true,
-                EnableFFTProcessing = _playbackSettings.EnableFFT || _playbackSettings.ShowSpectrum
-            }).ConfigureAwait(false);
+            await _player.InitializePlayer(CreateAudioSetting()).ConfigureAwait(false);
 
             if (_player is AudioGraphPlayer graphPlayer)
             {
@@ -588,6 +697,35 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         }
     }
 
+    private AudioGraphAudioSetting CreateAudioSetting()
+    {
+        return new AudioGraphAudioSetting
+        {
+            DefaultDeviceId = _playbackSettings.AudioRenderDevice,
+            OutputVolume = _playbackSettings.Volume / 100d,
+            AutoFallback = true,
+            EnableFFTProcessing = _playbackSettings.EnableFFT || _playbackSettings.ShowSpectrum
+        };
+    }
+
+    public async Task ApplyAudioDeviceAsync()
+    {
+        await _transitionGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_player is not AudioGraphPlayer { PlayerCreated: true }) return;
+            await _player.ChangePlayerServiceImplementation(CreateAudioSetting()).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _notification.ShowMessage("切换音频设备失败", ex.Message);
+        }
+        finally
+        {
+            _transitionGate.Release();
+        }
+    }
+
     private void SMTC_PlaybackPositionChangeRequested(SystemMediaTransportControls sender,
         PlaybackPositionChangeRequestedEventArgs args)
     {
@@ -606,17 +744,68 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     /// <inheritdoc />
     public void Play()
     {
-        _taskRunner.Forget(PlayCoreAfterInitializationAsync(), "play via PlayCore");
+        _taskRunner.Forget(PlayWithIntentAsync());
     }
+
+    private Task PlayWithIntentAsync() => _restriction.HandlesPlaybackIntent(true)
+        ? Task.CompletedTask : PlayCoreAfterInitializationAsync();
 
     private async Task PlayCoreAfterInitializationAsync()
     {
-        await InitializeAsync().ConfigureAwait(false);
-        await _transitionGate.WaitAsync().ConfigureAwait(false);
+        var operation = BeginPlaybackOperation();
         try
         {
-            await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
-            await _playCore.PlayAsync().ConfigureAwait(false);
+            await PlayCurrentAsync(operation.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            CompletePlaybackOperation(operation);
+        }
+    }
+
+    private async Task PlayCurrentAsync(CancellationToken ct)
+    {
+        await InitializeAsync().ConfigureAwait(false);
+        await _transitionGate.WaitAsync(ct).ConfigureAwait(false);
+        var opensSource = false;
+        try
+        {
+            var resuming = IsCurrentTicketSource(_currentSource);
+            if (!resuming)
+                await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+            if (_playbackSettings.PlaybackFade)
+                _audioService.FadeInNextPlay(_resumeFadeIn);
+            var song = _playCore.CurrentSong;
+            opensSource = song is not null && _playCore.CurrentPlayingTicket is null;
+            if (opensSource) BeginTrackLoading();
+            try
+            {
+                var start = _state.Position;
+                if (opensSource && start > TimeSpan.Zero)
+                {
+                    await _playCore.SeekAsync((long)start.TotalMilliseconds, ct).ConfigureAwait(false);
+                    if (_playCore.CurrentPlayingTicket is null) return;
+                }
+                await _playCore.PlayAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (opensSource && ex is not OperationCanceledException)
+            {
+                await PublishOpenFailureAsync(song!, ex, ct).ConfigureAwait(false);
+                return;
+            }
+            finally
+            {
+                _audioService.FadeInNextPlay(TimeSpan.Zero);
+            }
+
+            if (resuming && !IsCurrentTicketSource(_currentSource))
+            {
+                resuming = false;
+                await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+            }
 
             if (_playCore.CurrentPlayingTicket is null)
             {
@@ -628,11 +817,13 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             // autoPlay:false. The later Play command creates its first audio ticket here,
             // so this path must establish the same source/generation identity as a normal
             // LoadAndPlay call; otherwise the first track-end event is rejected as stale.
-            CaptureCurrentPlaybackIdentity();
+            if (!resuming)
+                CaptureCurrentPlaybackIdentity();
             _state.IsPlaying = true;
         }
         finally
         {
+            if (opensSource) EndTrackLoading();
             _transitionGate.Release();
         }
     }
@@ -640,15 +831,23 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     /// <inheritdoc />
     public void Pause()
     {
-        _taskRunner.Forget(PauseCoreAsync(), "pause via PlayCore");
+        _taskRunner.Forget(PauseWithIntentAsync());
     }
+
+    private Task PauseWithIntentAsync() => _restriction.HandlesPlaybackIntent(false)
+        ? Task.CompletedTask : PauseCoreAsync();
 
     private async Task PauseCoreAsync()
     {
         await _transitionGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+            if (_playbackSettings.PlaybackFade)
+            {
+                _state.IsPlaying = false;
+                await _player.PauseAllAsync(_pauseFadeOut).ConfigureAwait(false);
+            }
+
             await _playCore.PauseAsync().ConfigureAwait(false);
             _state.IsPlaying = false;
         }
@@ -661,6 +860,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     /// <inheritdoc />
     public async Task StopAsync(CancellationToken ct = default)
     {
+        CancelPlaybackOperation();
         await _transitionGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -693,11 +893,28 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     /// <inheritdoc />
     public async Task SeekAsync(TimeSpan target)
     {
+        if (!_restriction.Allows(PlaybackRequest.Seek)) return;
         await _transitionGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
-            await _playCore.SeekAsync((long)target.TotalMilliseconds);
+            if (_playCore.CurrentPlayingTicket is null)
+            {
+                if (_state.NowPlayingProviderItem is not null)
+                    _state.Position = target;
+                return;
+            }
+
+            await NotifyTransitionOfSeekAsync(target).ConfigureAwait(false);
+            try
+            {
+                await _playCore.SeekAsync((long)target.TotalMilliseconds);
+                if (_playCore.CurrentPlayingTicket is not null)
+                    PublishQualityTag();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return;
+            }
 
             SeekRequested?.Invoke(this, new SeekRequestedEventArgs(target));
 
@@ -713,10 +930,9 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     /// <inheritdoc />
     public async Task LoadAndPlayAsync(SingleSongBase song, bool autoPlay = true, bool removeCurrentSongs = true)
     {
-        _playbackCts?.Cancel();
-        _playbackCts?.Dispose();
-        _playbackCts = new CancellationTokenSource();
-        var ct = _playbackCts.Token;
+        if (!_restriction.Allows(PlaybackRequest.PlayItems, song)) return;
+        var operation = BeginPlaybackOperation();
+        var ct = operation.Token;
 
         try
         {
@@ -725,7 +941,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             try
             {
                 await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
-                await LoadAndPlayCoreAsync(song, autoPlay, removeCurrentSongs, ct).ConfigureAwait(false);
+                await LoadAndPlayCoreAsync(song, autoPlay, removeCurrentSongs, ct, autoPlay).ConfigureAwait(false);
             }
             finally
             {
@@ -735,6 +951,46 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         catch (OperationCanceledException)
         {
         }
+        finally
+        {
+            CompletePlaybackOperation(operation);
+        }
+    }
+
+    private OwnedCancellation BeginPlaybackOperation()
+    {
+        OwnedCancellation? previous;
+        OwnedCancellation current;
+        lock (_disposeGate)
+        {
+            if (_disposed)
+                throw new ObjectDisposedException(nameof(PlaybackControlService));
+
+            previous = _playbackCts;
+            current = new OwnedCancellation();
+            _playbackCts = current;
+        }
+
+        CancelPrevious(previous);
+        return current;
+    }
+
+    private void CompletePlaybackOperation(OwnedCancellation operation)
+    {
+        lock (_disposeGate)
+        {
+            if (ReferenceEquals(_playbackCts, operation))
+                _playbackCts = null;
+        }
+
+        operation.Complete();
+    }
+
+    private void CancelPlaybackOperation()
+    {
+        OwnedCancellation? current;
+        lock (_disposeGate) current = _playbackCts;
+        CancelPrevious(current);
     }
 
     private async Task SetCurrentSongAsync(SingleSongBase song, CancellationToken ct)
@@ -744,7 +1000,9 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         _lyricCts?.Cancel();
         _lyricCts?.Dispose();
         _lyricCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _taskRunner.Forget(LoadLyricsSafeAsync(song, _lyricCts.Token), "load lyrics for current song");
 
+        _taskRunner.Forget(_playbackNotification.OnTrackChangedAsync(song), "update current cover and SMTC");
         await _playCoreNotificationHub.PublishNotificationAsync(
             new CurrentSongChangedNotification { CurrentPlayingSong = song },
             ct);
@@ -759,6 +1017,9 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     /// </summary>
     private void OnPositionChanged(TimeSpan position)
     {
+        if (_state.IsLoadingTrack || !SameSong(_loadedSong, _state.NowPlayingProviderItem))
+            return;
+
         _state.Position = position;
         _lyricService.Tick(position);
         if (_currentSource is { } source)
@@ -776,8 +1037,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     private void OnGlobalPlaybackStatusChanged(PlaybackStatus status)
     {
         var playing = status == PlaybackStatus.Playing;
-        _taskRunner.Forget(_uiThreadDispatcher.TryRunAsync(() => { _state.IsPlaying = playing; }),
-            "publish playback status changed");
+        _taskRunner.Forget(_uiThreadDispatcher.TryRunAsync(() => { _state.IsPlaying = playing; }));
     }
 
     /// <summary>
@@ -788,9 +1048,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         if (!ReferenceEquals(source, _currentSource))
             return;
 
-        _taskRunner.Forget(
-            HandleTrackEndedSafeAsync(source, _playbackGeneration),
-            "handle track ended");
+        _taskRunner.Forget(HandleTrackEndedSafeAsync(source, _playbackGeneration));
     }
 
     private void OnPlaybackStatePropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -808,7 +1066,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         await _transitionGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+            await _activeTransition.OnQueueChangedAsync(CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -823,18 +1081,10 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     {
         if (source is AudioGraphPlaybackSource agSource)
         {
+            _loadedSong = _state.NowPlayingProviderItem;
             if (_state.NowPlayingProviderItem is null) return;
 
             _state.Duration = agSource.PlaybackSource.Duration ?? TimeSpan.Zero;
-            _lyricCts?.Cancel();
-            _lyricCts?.Dispose();
-            _lyricCts = new CancellationTokenSource();
-            _taskRunner.Forget(LoadLyricsSafeAsync(_state.NowPlayingProviderItem, _lyricCts.Token),
-                "load lyrics for primary source");
-
-            if (_state.NowPlayingProviderItem is not null)
-                _taskRunner.Forget(_playbackNotification.OnTrackChangedAsync(_state.NowPlayingProviderItem),
-                    "update playback notification on track changed");
         }
     }
 
@@ -888,14 +1138,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
                 || _playCore.ActivePlayModeId == "ltg")
                 return;
 
-            if (_lastFmSettings.LastFMScrobble
-                && _lastScrobbledGeneration != generation)
-            {
-                _lastScrobbledGeneration = generation;
-                _taskRunner.Forget(
-                    ScrobbleSafeAsync(_state.NowPlayingProviderItem),
-                    "scrobble naturally completed track");
-            }
+            if (_restriction.HandlesTrackCompleted(_state.NowPlayingProviderItem)) return;
 
             await _activeTransition
                 .OnTrackCompletedAsync(
@@ -917,18 +1160,141 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         SingleSongBase song,
         bool autoPlay,
         bool removeCurrentSongs,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool fade = false)
     {
-        if (removeCurrentSongs)
+        if (autoPlay)
+        {
+            BeginTrackLoading();
+            if (!SameSong(_loadedSong, song))
+                _state.QualityTag = string.Empty;
+        }
+
+        try
+        {
+            await LoadTrackAsync(song, autoPlay, removeCurrentSongs, ct, fade).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (autoPlay)
+                EndTrackLoading();
+        }
+    }
+
+    private async Task LoadTrackAsync(
+        SingleSongBase song,
+        bool autoPlay,
+        bool removeCurrentSongs,
+        CancellationToken ct,
+        bool fade)
+    {
+        fade = fade && _playbackSettings.PlaybackFade;
+        if (fade)
+            await FadeOutCurrentAsync(ct).ConfigureAwait(false);
+
+        if (removeCurrentSongs || (autoPlay && _playCore.CurrentPlayingTicket is not null))
             await StopCoreAsync(ct).ConfigureAwait(false);
 
         await SetCurrentSongAsync(song, ct).ConfigureAwait(false);
         if (!autoPlay)
             return;
 
-        await _playCore.PlayAsync(ct).ConfigureAwait(false);
+        if (fade)
+            _audioService.FadeInNextPlay(_switchFadeIn);
+        _state.Position = TimeSpan.Zero;
+        try
+        {
+            await _playCore.PlayAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (!ct.IsCancellationRequested)
+                await PublishOpenFailureAsync(song, ex, ct).ConfigureAwait(false);
+            return;
+        }
+        finally
+        {
+            _audioService.FadeInNextPlay(TimeSpan.Zero);
+        }
+
+        ct.ThrowIfCancellationRequested();
+
         _state.IsPlaying = _playCore.CurrentPlayingTicket is not null;
         CaptureCurrentPlaybackIdentity();
+    }
+
+    private async Task PublishOpenFailureAsync(
+        SingleSongBase song,
+        Exception ex,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        _currentSource = null;
+        _playbackGeneration++;
+        _state.IsPlaying = false;
+        await _playCoreNotificationHub.PublishNotificationAsync(
+            new PlaybackRequestFailedNotification
+            {
+                Song = song,
+                Reason = ex.Message,
+                Exception = ex
+            },
+            ct).ConfigureAwait(false);
+    }
+
+    private void BeginTrackLoading()
+    {
+        if (Interlocked.Increment(ref _trackLoadingDepth) == 1)
+            _state.IsLoadingTrack = true;
+    }
+
+    private void EndTrackLoading()
+    {
+        if (Interlocked.Decrement(ref _trackLoadingDepth) == 0)
+            _state.IsLoadingTrack = false;
+    }
+
+    private bool IsCurrentTicketSource(IPlaybackSource? source)
+    {
+        return source is not null
+               && _playCore.CurrentPlayingTicket is ChopinAudioTicket ticket
+               && ReferenceEquals(ticket.PlaybackSource, source);
+    }
+
+    private async Task NotifyTransitionOfSeekAsync(TimeSpan target)
+    {
+        if (_currentSource is { } source
+            && IsCurrentTicketSource(source)
+            && ReferenceEquals(source, _player.PrimaryPlaybackSource))
+        {
+            try
+            {
+                await _activeTransition
+                    .OnSeekAsync(
+                        CreateTransitionContext(source, _playbackGeneration, _state.Position),
+                        target,
+                        CancellationToken.None)
+                    .ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+            }
+        }
+
+        await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private async Task FadeOutCurrentAsync(CancellationToken ct = default)
+    {
+        if (_player.PrimaryPlaybackSource is not { } current
+            || _player.GlobalPlaybackStatus != PlaybackStatus.Playing)
+            return;
+
+        var fadeOut = _audioService.RampVolumeAsync(current, 0, _switchFadeOut);
+        var timeout = Task.Delay(_switchFadeOutLimit, ct);
+        await Task.WhenAny(fadeOut, timeout).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
     }
 
     private bool IsCurrentGeneration(IPlaybackSource source, long generation)
@@ -943,7 +1309,14 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         _currentSource = _playCore.CurrentPlayingTicket is ChopinAudioTicket ticket
             ? ticket.PlaybackSource
             : _player.PrimaryPlaybackSource;
+        _loadedSong = _state.NowPlayingProviderItem;
         _playbackGeneration++;
+        PublishQualityTag();
+    }
+
+    private void PublishQualityTag()
+    {
+        _state.QualityTag = PlaybackQualityLevel.Of(_playCore.CurrentPlayingTicket?.MusicResource);
     }
 
     private TrackTransitionContext CreateTransitionContext(
@@ -962,9 +1335,9 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             Position = position,
             Duration = duration,
             CanPreload = _playCore.ActivePlayModeId is not ("sgl" or "ltg")
-                         && duration >= TimeSpan.FromSeconds(30),
-            PlaybackRate = _player.GetPlaybackSourceSpeed(source),
-            CrossFadeDuration = TimeSpan.FromSeconds(Math.Clamp(_playbackSettings.CrossFadeTime, 3d, 10d))
+                         && duration >= _minimumPreloadDuration,
+            CrossFadeDuration = TimeSpan.FromSeconds(Math.Clamp(_playbackSettings.CrossFadeTime, 2d, 10d)),
+            Song = _state.NowPlayingProviderItem
         };
     }
 
@@ -973,11 +1346,11 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         if (!IsCurrentPlaybackFailure(notification.Song))
             return Task.CompletedTask;
 
-        _taskRunner.Forget(AutoSkipPlaybackFailureAsync(notification), "auto skip failed playback request");
+        _taskRunner.Forget(HandlePlaybackFailureAsync(notification), "handle failed playback request");
         return Task.CompletedTask;
     }
 
-    private async Task AutoSkipPlaybackFailureAsync(PlaybackRequestFailedNotification notification)
+    private async Task HandlePlaybackFailureAsync(PlaybackRequestFailedNotification notification)
     {
         if (!await _autoSkipLock.WaitAsync(0).ConfigureAwait(false))
             return;
@@ -987,6 +1360,19 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             if (!IsCurrentPlaybackFailure(notification.Song))
                 return;
 
+            AnnouncePlaybackFailure(notification.Song, notification.Exception);
+            if (_restriction.HandlesPlaybackFailure(notification.Song))
+            {
+                _state.IsPlaying = false;
+                return;
+            }
+
+            if (StopsOnPlaybackFailure)
+            {
+                await StopFailedPlaybackAsync(notification.Song).ConfigureAwait(false);
+                return;
+            }
+
             var queue = await _playCore.GetPlaylistAsync().ConfigureAwait(false);
             if (queue.Count == 0)
             {
@@ -994,15 +1380,23 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
                 return;
             }
 
-            var failuresObserved = 1;
-            while (failuresObserved < queue.Count)
+            var skipLimit = new PlaybackFailureSkipLimit(queue.Count);
+            while (skipLimit.CanSkip(queue.Count))
             {
-                await MoveNextAndPlayAsync(false, false).ConfigureAwait(false);
+                await MoveNextAndPlayAsync(false, false, CancellationToken.None).ConfigureAwait(false);
 
                 if (_playCore.CurrentPlayingTicket is not null)
                     return;
 
-                failuresObserved++;
+                if (StopsOnPlaybackFailure)
+                {
+                    var stoppedAt = _state.NowPlayingProviderItem;
+                    AnnouncePlaybackFailure(stoppedAt, null);
+                    await StopFailedPlaybackAsync(stoppedAt).ConfigureAwait(false);
+                    return;
+                }
+
+                skipLimit.RecordFailure();
                 queue = await _playCore.GetPlaylistAsync().ConfigureAwait(false);
                 if (queue.Count == 0)
                 {
@@ -1027,6 +1421,33 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         }
     }
 
+    private bool StopsOnPlaybackFailure => _playbackSettings.PlaybackFailureAction == PlaybackFailureAction.Stop;
+
+    private void AnnouncePlaybackFailure(SingleSongBase? failedSong, Exception? failure)
+    {
+        if (failure is not null)
+            _notification.ShowMessage("歌曲播放失败", $"{failedSong?.Name}: {failure.Message}");
+        else
+            _notification.ShowMessage("歌曲无法播放", $"未能获取 {failedSong?.Name} 的音源");
+    }
+
+    private async Task StopFailedPlaybackAsync(SingleSongBase? failedSong)
+    {
+        await _transitionGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (!IsCurrentPlaybackFailure(failedSong) || IsCurrentTicketSource(_currentSource))
+                return;
+
+            await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+            await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _transitionGate.Release();
+        }
+    }
+
     private bool IsCurrentPlaybackFailure(SingleSongBase? failedSong)
     {
         if (failedSong is null || _state.NowPlayingProviderItem is not { } currentSong)
@@ -1047,10 +1468,26 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
     /// </summary>
     public void Dispose()
     {
-        DisposeAsync().AsTask().GetAwaiter().GetResult();
+        lock (_disposeGate) StopSynchronousResources();
+        CancelOwnedWork();
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
+    {
+        TaskCompletionSource completion;
+        lock (_disposeGate)
+        {
+            StopSynchronousResources();
+            if (_disposeCompletion is not null) return new ValueTask(_disposeCompletion.Task);
+            completion = _disposeCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        CancelOwnedWork();
+        // Completion is shared by all callers; the worker catches failures into the TCS.
+        _ = FinishDisposalAsync(completion);
+        return new ValueTask(completion.Task);
+    }
+
+    private void StopSynchronousResources()
     {
         if (_disposed)
             return;
@@ -1068,24 +1505,44 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         _smtc?.ButtonPressed -= SMTC_ButtonPressed;
         _smtc?.PlaybackPositionChangeRequested -= SMTC_PlaybackPositionChangeRequested;
 
-        await _transitionGate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        finally
-        {
-            _transitionGate.Release();
-        }
-
-        _playbackCts?.Cancel();
-        _playbackCts?.Dispose();
-        _lyricCts?.Cancel();
-        _lyricCts?.Dispose();
-        _autoSkipLock.Dispose();
-        _transitionGate.Dispose();
-        _initializeGate.Dispose();
     }
 
+    private void CancelOwnedWork()
+    {
+        // Cancellation callbacks run outside the lifecycle lock; completed sources
+        // may already have detached from their owning operation.
+        try { _playbackCts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        try { _lyricCts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+    }
+
+    private static void CancelPrevious(OwnedCancellation? source)
+    {
+        try { source?.Cancel(); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine($"Playback cancellation callback failed: {ex}"); }
+    }
+
+    private async Task FinishDisposalAsync(TaskCompletionSource completion)
+    {
+        Exception? failure = null;
+        try
+        {
+            await _transitionGate.WaitAsync().ConfigureAwait(false);
+            try { await _activeTransition.CancelAsync(CancellationToken.None).ConfigureAwait(false); }
+            finally { _transitionGate.Release(); }
+        }
+        catch (Exception ex) { failure = ex; }
+        finally
+        {
+            _playbackCts?.Complete();
+            _lyricCts?.Dispose();
+            // Managed gates stay valid for canceled callers unwinding their finally blocks.
+        }
+        if (failure is null) completion.TrySetResult();
+        else completion.TrySetException(failure);
+    }
     #endregion
 }
