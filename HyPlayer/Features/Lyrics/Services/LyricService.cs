@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Linq;
-using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Storage;
@@ -12,11 +10,10 @@ using ALRC.Converters.Enhancers;
 using HyPlayer.Domain.Lyrics;
 using HyPlayer.Domain.Lyrics.LyricParser.Abstraction;
 using HyPlayer.Domain.Settings;
+using HyPlayer.Features.Lyrics.Services.ThirdParty;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.NeteaseProvider.Models;
-using HyPlayer.Platform.Playback.LocalProvider;
 using HyPlayer.Platform.Runtime.Background;
-using HyPlayer.Platform.Storage.Cache;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
 using HyPlayer.PlayCore.Abstraction.Models;
 using HyPlayer.PlayCore.Abstraction.Models.Lyric;
@@ -26,15 +23,16 @@ using LrcConverter = ALRC.Converters.LrcConverter;
 namespace HyPlayer.Features.Lyrics.Services;
 
 /// <summary>
-///     歌词服务 — 负责歌词加载、缓存查询和逐行同步。
+///     歌词服务 — 负责歌词加载和逐行同步。
 /// </summary>
-public sealed class LyricService(
+public sealed partial class LyricService(
     ILyricProvidable lyricProvider,
     PlaybackStateService state,
     LyricSettings setting,
-    HttpClient httpClient,
     IBackgroundTaskRunner taskRunner,
-    IKawazuStateService kawazuState) : ILyricService
+    IKawazuStateService kawazuState,
+    System.Net.Http.HttpClient http,
+    LyricSourcePreferences sourcePreferences) : ILyricService
 {
     /// <inheritdoc />
     public HyLyricInfo CurrentLyricInfo => state.LyricInfo;
@@ -45,54 +43,105 @@ public sealed class LyricService(
     /// <inheritdoc />
     public TimeSpan LyricOffset { get; set; }
 
+    private readonly object _loadSync = new();
+    private LyricLoad? _currentLoad;
+    private readonly AmllLyricClient _amll = new(http, setting);
+
     /// <inheritdoc />
-    public async Task LoadLyricsAsync(SingleSongBase providerItem, CancellationToken ct = default)
+    public Task LoadLyricsAsync(SingleSongBase providerItem, CancellationToken ct = default) =>
+        LoadLyricsAsync(providerItem, false, ct);
+
+    public Task ReloadLyricsAsync(SingleSongBase providerItem, CancellationToken ct = default) =>
+        LoadLyricsAsync(providerItem, true, ct);
+
+    private async Task LoadLyricsAsync(SingleSongBase providerItem, bool forceRefresh, CancellationToken ct)
     {
-        var cacheId = providerItem.ActualId;
-        var canUseHyLyricInfoCache = !string.IsNullOrWhiteSpace(cacheId);
-        var forceRefreshHyLyricInfoCache = false;
-        if (canUseHyLyricInfoCache)
+        ct.ThrowIfCancellationRequested();
+        LyricLoad load;
+        int version;
+        lock (_loadSync)
         {
-            var cached = await SimpleCacher.GetOrCreateCacheAsync(
-                CacheType.HyLyricInfo, cacheId,
-                () => Task.FromResult<HyLyricInfo>(null),
-                cancellationToken: ct);
-
-            if (cached is not null && HasDisplayableLyrics(cached, providerItem))
+            if (forceRefresh && !ReferenceEquals(state.NowPlayingProviderItem, providerItem)) return;
+            if (_currentLoad is { } current && (forceRefresh || !current.Reusable || !current.Matches(providerItem)))
             {
-                if (!HasLegacyNeteaseSourceMetadata(cached))
-                {
-                    state.LyricInfo = cached;
-                    state.LyricIndex = 0;
-                    return;
-                }
-
-                forceRefreshHyLyricInfoCache = true;
+                current.Cancel();
+                _currentLoad = null;
             }
+
+            load = _currentLoad ??= StartLoad(providerItem);
+            bool IsCurrent() => state.NowPlayingProviderItem is { } song && load.Matches(song);
+            version = load.Attach(info =>
+            {
+                if (IsCurrent()) PublishLyrics(info);
+            }, () =>
+            {
+                if (IsCurrent()) PublishPendingLyrics();
+            });
         }
 
-        var pureLyricInfo = providerItem switch
+        try
         {
-            LocalSong localSong => await LoadLocalLyricAsync(localSong),
-            _ => await LoadProviderLyricAsync(providerItem, ct)
-        };
-        var lyricInfo = await ConvertPureLyricInfoAsync(pureLyricInfo, GetArtistText(providerItem));
-
-        state.LyricInfo = lyricInfo;
-        state.LyricIndex = 0;
-
-        if (canUseHyLyricInfoCache && HasCacheableLyrics(lyricInfo, providerItem))
-            taskRunner.Forget(SimpleCacher.GetOrCreateCacheAsync(
-                    CacheType.HyLyricInfo, cacheId,
-                    () => Task.FromResult(lyricInfo),
-                    forceRefresh: forceRefreshHyLyricInfoCache,
-                    cancellationToken: ct),
-                "cache provider lyric info");
-
-        await TryLoadAmllTtmlAsync(providerItem, ct);
+            await load.Completion.WaitAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            load.Detach(version);
+            throw;
+        }
     }
 
-    /// <inheritdoc />
+    private LyricLoad StartLoad(SingleSongBase providerItem)
+    {
+        var load = new LyricLoad(providerItem, (owner, token) => ResolveLyricsAsync(providerItem, owner, token));
+        taskRunner.Forget(load.Completion);
+        return load;
+    }
+
+    private void PublishLyrics(HyLyricInfo lyricInfo)
+    {
+        if (!ReferenceEquals(state.LyricInfo, lyricInfo))
+        {
+            state.LyricInfo = lyricInfo;
+            state.LyricIndex = 0;
+            Tick(state.Position);
+        }
+
+        state.IsLyricPending = false;
+    }
+
+    private void PublishPendingLyrics()
+    {
+        state.IsLyricPending = true;
+        state.LyricInfo = new HyLyricInfo();
+        state.LyricIndex = 0;
+    }
+
+    private const string NoLyricText = "无歌词 请欣赏";
+    private const string NeteaseNoLyricText = "暂无歌词";
+    private const string AmllSourceName = "amll-ttml-db";
+    private const string LyricFailedText = "歌词获取失败";
+
+    private sealed record ProviderLyric(PureLyricInfo Info, bool Missing);
+
+    private async Task ResolveLyricsAsync(SingleSongBase providerItem, LyricLoad load, CancellationToken ct)
+    {
+        var providerLyric = await LoadProviderLyricAsync(providerItem, ct, load);
+        var lyricInfo = await ConvertPureLyricInfoAsync(providerLyric.Info, GetArtistText(providerItem));
+
+        ct.ThrowIfCancellationRequested();
+        if (!providerLyric.Missing && HasDisplayableLyrics(lyricInfo, providerItem) && !IsNoLyricPlaceholder(lyricInfo))
+            load.Original = lyricInfo;
+        load.Report(lyricInfo);
+
+        if (!setting.EnableAmllTtmlDb || Platform.Playback.MediaSources.NeteaseTrack.IdOf(providerItem) is not { Length: > 0 } id)
+            return;
+        load.Amll = await _amll.FetchByNcmIdAsync(id, ct);
+        ct.ThrowIfCancellationRequested();
+        if (load.Amll is not null && (load.Original is null || sourcePreferences.Get(providerItem) != LyricSourceKind.Own))
+            load.Report(load.Amll);
+
+    }
+
     public void Tick(TimeSpan position)
     {
         var lyrics = state.LyricInfo.Lyrics;
@@ -143,40 +192,67 @@ public sealed class LyricService(
     {
         var content = await FileIO.ReadTextAsync(lyricFile).AsTask(ct);
         var lyricInfo = await ConvertAlrcLyricAsync(content, lyricFile.FileType, "本地歌词", lyricFile.Path);
-        state.LyricInfo = lyricInfo;
-        state.LyricIndex = 0;
-
-        var cacheSongId = currentSong?.ActualId;
-        if (!string.IsNullOrEmpty(cacheSongId))
-            taskRunner.Forget(SimpleCacher.GetOrCreateCacheAsync(
-                    CacheType.HyLyricInfo,
-                    cacheSongId,
-                    () => Task.FromResult(lyricInfo),
-                    forceRefresh: true,
-                    cancellationToken: ct),
-                "cache imported lyric info");
+        lock (_loadSync)
+        {
+            if (!ReferenceEquals(currentSong, state.NowPlayingProviderItem)) return null;
+            if (currentSong is not null && _currentLoad is { } current && current.Matches(currentSong))
+                current.Override(lyricInfo);
+        }
 
         return lyricInfo;
     }
 
-    #region Private helpers
+    public LyricSourceKind GetLyricSourceChoice(SingleSongBase song) => sourcePreferences.Get(song);
 
-    private async Task<PureLyricInfo> LoadProviderLyricAsync(SingleSongBase providerItem, CancellationToken ct)
+    public LyricSourceKind? CurrentLyricSource => IsLyricSource(state.LyricInfo, AmllSourceName)
+        ? LyricSourceKind.Amll : LyricSourceKind.Own;
+
+    public async Task<LyricSourceOption> CheckLyricSourceAsync(SingleSongBase song, LyricSourceKind kind,
+        CancellationToken ct = default)
+    {
+        var load = _currentLoad;
+        if (load is null || !load.Matches(song)) return new(kind, LyricSourceState.Unavailable, false);
+        await load.Completion.WaitAsync(ct);
+        var info = kind == LyricSourceKind.Own ? load.Original : load.Amll;
+        return new(kind, info is null ? LyricSourceState.Unavailable : LyricSourceState.Available,
+            LyricWordTiming.IsWordLevel(info?.PureLyricInfo));
+    }
+
+    public Task SelectLyricSourceAsync(SingleSongBase song, LyricSourceKind kind, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (_loadSync)
+        {
+            if (_currentLoad is { } load && load.Matches(song) && ReferenceEquals(song, state.NowPlayingProviderItem)
+                && (kind == LyricSourceKind.Own ? load.Original : load.Amll) is { } info)
+            {
+                sourcePreferences.Set(song, kind);
+                load.Override(info);
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task<ProviderLyric> LoadProviderLyricAsync(SingleSongBase providerItem, CancellationToken ct,
+        LyricLoad? load = null)
     {
         try
         {
             if (string.IsNullOrWhiteSpace(providerItem.ActualId))
-                return new PureLyricInfo { PureLyrics = "[00:00.000] 无歌词 请欣赏" };
+                return MissingProviderLyric(providerItem);
 
             var lyricResult = await lyricProvider.GetLyricInfoAsync(providerItem, ct);
 
             if (lyricResult is null)
-                return new PureLyricInfo { PureLyrics = "[00:00.000] 歌词获取失败" };
+            {
+                load?.MarkDegraded();
+                return new ProviderLyric(new PureLyricInfo { PureLyrics = $"[00:00.000] {LyricFailedText}" }, false);
+            }
 
             if (lyricResult.Count == 0)
-                return new PureLyricInfo { PureLyrics = "[00:00.000] 无歌词 请欣赏" };
+                return MissingProviderLyric(providerItem);
 
-            return await ConvertProviderLyricsAsync(lyricResult, ct);
+            return new ProviderLyric(await ConvertProviderLyricsAsync(lyricResult, ct), false);
         }
         catch (OperationCanceledException)
         {
@@ -185,13 +261,24 @@ public sealed class LyricService(
         catch (Exception ex)
         {
             Debug.WriteLine($"Lyric error: {ex.Message}");
-            return new PureLyricInfo();
+            load?.MarkDegraded();
+            return new ProviderLyric(new PureLyricInfo(), false);
         }
+    }
+
+    private static ProviderLyric MissingProviderLyric(SingleSongBase providerItem)
+    {
+        return new ProviderLyric(
+            providerItem is NeteaseRadioProgram
+                ? new PureLyricInfo()
+                : new PureLyricInfo { PureLyrics = $"[00:00.000] {NoLyricText}" },
+            true);
     }
 
     private async Task<HyLyricInfo> ConvertPureLyricInfoAsync(PureLyricInfo pureLyricInfo, string artistText)
     {
         var lyricInfo = new HyLyricInfo();
+        var sourceLyricInfo = pureLyricInfo;
         var karaokeLyricInfo = pureLyricInfo as KaraokLyricInfo;
         var hasKaraokeLyrics = !string.IsNullOrWhiteSpace(karaokeLyricInfo?.KaraokLyric);
 
@@ -230,7 +317,7 @@ public sealed class LyricService(
 
         lyricInfo.LyricMetadata = pureLyricInfo.LyricMetadata;
         lyricInfo.SongMetadata = pureLyricInfo.SongMetadata;
-        lyricInfo.PureLyricInfo = pureLyricInfo;
+        lyricInfo.PureLyricInfo = sourceLyricInfo;
         return lyricInfo;
     }
 
@@ -340,7 +427,7 @@ public sealed class LyricService(
 
         var actionUri = string.IsNullOrWhiteSpace(author.ActualId)
             ? null
-            : $"hyplayer://us{author.ActualId}";
+            : $"us{author.ActualId}";
         AddLyricMetadata(result, author.Name, key, displayName, actionUri);
     }
 
@@ -359,60 +446,21 @@ public sealed class LyricService(
 
     private sealed record ProviderLyricText(RawLyricInfo Info, string Text);
 
-    private static async Task<PureLyricInfo> LoadLocalLyricAsync(LocalSong item)
+    internal static int CountEffectiveLines(HyLyricInfo lyricInfo)
     {
-        try
-        {
-            var path = item.StorageFile?.Path ?? item.ActualId;
-            if (string.IsNullOrWhiteSpace(path))
-                return new PureLyricInfo();
-
-            var lrcPath = Path.ChangeExtension(path, "lrc");
-            var file = await StorageFile.GetFileFromPathAsync(lrcPath);
-            var text = await FileIO.ReadTextAsync(file);
-            return new PureLyricInfo { PureLyrics = text };
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Lyric error: {ex.Message}");
-            return new PureLyricInfo();
-        }
+        return lyricInfo.Lyrics.Count(t => !string.IsNullOrWhiteSpace(t.LyricLine?.CurrentLyric));
     }
 
-    private async Task TryLoadAmllTtmlAsync(SingleSongBase item, CancellationToken ct)
+    internal static async Task<HyLyricInfo?> ConvertAmllAsync(string ttml, string? sourceUri)
     {
         try
         {
-            if (!setting.EnableAmllTtmlDb || string.IsNullOrWhiteSpace(item.ActualId)) return;
-
-            using var message = new HttpRequestMessage(HttpMethod.Get,
-                setting.AmllTtmlMirrorUrl.Replace("[NCM_ID]", item.ActualId));
-            message.Headers.Add("User-Agent", "HyPlayer LyricsClient");
-            using var ttml = await httpClient.SendAsync(message, ct);
-            var ttmlContent = await ttml.Content.ReadAsStringAsync(ct);
-            var importedLyric = await ConvertAlrcLyricAsync(
-                ttmlContent,
-                ".ttml",
-                "amll-ttml-db",
-                $"https://github.com/amll-dev/amll-ttml-db/blob/main/ncm-lyrics/{item.ActualId}.ttml",
-                true);
-            state.LyricInfo = importedLyric;
-            state.LyricIndex = 0;
-
-            if (HasCacheableLyrics(importedLyric, item))
-                taskRunner.Forget(SimpleCacher.GetOrCreateCacheAsync(
-                        CacheType.HyLyricInfo, item.ActualId,
-                        () => Task.FromResult(importedLyric),
-                        forceRefresh: true,
-                        cancellationToken: ct),
-                    "refresh AMLL lyric cache");
+            return await ConvertAlrcLyricAsync(ttml, ".ttml", AmllSourceName, sourceUri, true);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            Debug.WriteLine($"AMLL lyric conversion failed: {ex.Message}");
+            return null;
         }
     }
 
@@ -490,17 +538,21 @@ public sealed class LyricService(
             !string.Equals(t.LyricLine.CurrentLyric, artistText, StringComparison.Ordinal));
     }
 
-    private static bool HasCacheableLyrics(HyLyricInfo lyricInfo, SingleSongBase providerItem)
-    {
-        return HasDisplayableLyrics(lyricInfo, providerItem);
-    }
-
-    private static bool HasLegacyNeteaseSourceMetadata(HyLyricInfo lyricInfo)
+    private static bool IsLyricSource(HyLyricInfo lyricInfo, string source)
     {
         return lyricInfo.LyricMetadata.Any(t =>
             string.Equals(t.Key, "source", StringComparison.Ordinal) &&
-            t.Value?.StartsWith("netease:", StringComparison.OrdinalIgnoreCase) is true);
+            string.Equals(t.Value, source, StringComparison.Ordinal));
     }
 
-    #endregion
+    internal static bool IsNoLyricPlaceholder(HyLyricInfo lyricInfo)
+    {
+        var lines = lyricInfo.Lyrics
+            .Where(t => !string.IsNullOrWhiteSpace(t.LyricLine.CurrentLyric))
+            .Take(2)
+            .ToList();
+        return lines.Count == 1 &&
+               lines[0].LyricLine.CurrentLyric.Trim() is NoLyricText or NeteaseNoLyricText or LyricFailedText;
+    }
+
 }

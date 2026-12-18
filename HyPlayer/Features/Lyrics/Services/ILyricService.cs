@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Storage;
@@ -26,8 +27,10 @@ public interface ILyricService
     /// </summary>
     Task LoadLyricsAsync(SingleSongBase providerItem, CancellationToken ct = default);
 
+    Task ReloadLyricsAsync(SingleSongBase providerItem, CancellationToken ct = default);
+
     /// <summary>
-    ///     导入本地歌词并写入当前播放歌曲的歌词状态/缓存。
+    ///     导入本地歌词并写入当前播放歌曲的歌词状态。
     /// </summary>
     Task<HyLyricInfo?> ImportLyricsAsync(StorageFile lyricFile, SingleSongBase? currentSong,
         CancellationToken ct = default);
@@ -36,4 +39,13 @@ public interface ILyricService
     ///     根据播放位置更新当前歌词行
     /// </summary>
     void Tick(TimeSpan position);
+
+    LyricSourceKind? CurrentLyricSource { get; }
+
+    LyricSourceKind GetLyricSourceChoice(SingleSongBase song);
+
+    Task<LyricSourceOption> CheckLyricSourceAsync(SingleSongBase song, LyricSourceKind kind,
+        CancellationToken ct = default);
+
+    Task SelectLyricSourceAsync(SingleSongBase song, LyricSourceKind kind, CancellationToken ct = default);
 }
