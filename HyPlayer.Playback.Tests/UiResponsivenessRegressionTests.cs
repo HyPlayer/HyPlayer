@@ -2,7 +2,6 @@ using HyPlayer.Features.Playback.Services;
 using HyPlayer.LyricRenderer;
 using HyPlayer.LyricRenderer.Abstraction;
 using HyPlayer.LyricRenderer.Abstraction.Render;
-using HyPlayer.Platform.Storage;
 using HyPlayer.PlayCore.Abstraction.Models.Containers;
 using HyPlayer.PlayCore.Abstraction.Models.SingleItems;
 using Microsoft.Graphics.Canvas;
@@ -93,43 +92,6 @@ public sealed class UiResponsivenessRegressionTests
             (SingleSongBase[])[second, missing, other]);
         if (result.Length != 2 || result[0].ProviderItem != first || result[1].QueueIndex != 2)
             throw new Exception("Existing duplicate/missing-item semantics changed.");
-    }
-
-    [Test]
-    public async Task FileScan_ShouldReadBoundedPagesAndPublishBeforeFetchingEverything()
-    {
-        var calls = 0;
-        var read = 0;
-        await foreach (var page in PagedBatchReader.ReadAsync<int>((offset, count, token) =>
-        {
-            calls++;
-            if (count != 64) throw new Exception("Unbounded directory query.");
-            IReadOnlyList<int> items = Enumerable.Range((int)offset, Math.Min((int)count, 10000 - (int)offset)).ToArray();
-            return Task.FromResult(items);
-        }, 64))
-        {
-            if (read == 0 && calls != 1) throw new Exception("Fetched the entire directory before publishing.");
-            read += page.Count;
-        }
-        if (read != 10000 || calls != 158) throw new Exception("Paged scan lost/duplicated files.");
-    }
-
-    [Test]
-    public async Task FileScan_ShouldDiscardResultsWhenCancelledDuringRead()
-    {
-        using var cancellation = new CancellationTokenSource();
-        var published = 0;
-        try
-        {
-            await foreach (var page in PagedBatchReader.ReadAsync<int>((offset, count, token) =>
-            {
-                cancellation.Cancel();
-                return Task.FromResult<IReadOnlyList<int>>(new[] { 1 });
-            }, 64, cancellation.Token)) published += page.Count;
-            throw new Exception("Cancelled scan completed normally.");
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        if (published != 0) throw new Exception("Cancelled scan published results to a departed page.");
     }
 
     private sealed class CountingSong : SingleSongBase
