@@ -204,46 +204,63 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                 if (PlayerCreated)
                     return;
 
-                AudioGraph newGraph = null;
-                GraphOutput newOutput = null;
-                AudioFrameOutputNode newFrameOutputNode = null;
-                try
-                {
-                    (newGraph, newOutput) = await CreateGraphAsync(audioGraphSetting);
-                    var newOutputNode = newOutput.Master;
-                    var encodingProperties = newOutputNode.EncodingProperties.Copy();
-                    encodingProperties.ChannelCount = 1;
-                    newFrameOutputNode = newGraph.CreateFrameOutputNode(encodingProperties);
-                    newFrameOutputNode.Stop();
-                    _volume = audioGraphSetting.OutputVolume;
-                    _output = newOutput;
-                    _audioSettings = audioGraphSetting;
-                    _frameOutputNode = newFrameOutputNode;
-                    ApplyMasterGain();
-                    _currentDeviceId = _output.DeviceId;
-                    _enableFftProcessing = settings.EnableFFTProcessing;
-                    newGraph.UnrecoverableErrorOccurred += GraphOnUnrecoverableErrorOccurred;
-                    Volatile.Write(ref _defaultPlayer, newGraph);
-                    RefreshCallbacks();
-                    _positionTimer.Start();
-
-                    NotifyOutputChanged();
-                    newGraph = null;
-                    newOutput = null;
-                    newFrameOutputNode = null;
-                }
-                catch
-                {
-                    newFrameOutputNode?.Dispose();
-                    newOutput?.Dispose();
-                    newGraph?.Dispose();
-                    throw;
-                }
+                _volume = audioGraphSetting.OutputVolume;
+                _enableFftProcessing = settings.EnableFFTProcessing;
+                await InitializeEmptyGraphAsync(audioGraphSetting, default);
             }
             finally
             {
                 _lifecycleGate.Release();
             }
+        }
+
+        // Called under _lifecycleGate at startup and between tracks with no connected inputs.
+        private async Task InitializeEmptyGraphAsync(AudioGraphAudioSetting settings, SourceFormat format)
+        {
+            var (graph, output) = await CreateGraphAsync(settings, format);
+            AudioFrameOutputNode frameOutput;
+            try
+            {
+                ThrowExceptionIfDisposed();
+                var encoding = output.Master.EncodingProperties.Copy();
+                encoding.ChannelCount = 1;
+                frameOutput = graph.CreateFrameOutputNode(encoding);
+                frameOutput.Stop();
+                output.Master.OutgoingGain = _muted ? 0 : _volume * _masterFade;
+            }
+            catch
+            {
+                output.Dispose();
+                graph.Dispose();
+                throw;
+            }
+
+            _output = output;
+            _audioSettings = settings;
+            _frameOutputNode = frameOutput;
+            _currentDeviceId = output.DeviceId;
+            graph.UnrecoverableErrorOccurred += GraphOnUnrecoverableErrorOccurred;
+            Volatile.Write(ref _defaultPlayer, graph);
+            RefreshCallbacks();
+            _positionTimer.Start();
+            NotifyOutputChanged();
+        }
+
+        private async Task ReplaceIdleGraphAsync(SourceFormat format)
+        {
+            // Stop alone leaves the old engine format locked (AUDCLNT_E_ENGINE_FORMAT_LOCKED).
+            // No voices need migration here, so release the graph before probing the next rate.
+            _positionTimer.Stop();
+            var graph = Interlocked.Exchange(ref _defaultPlayer, null);
+            graph.UnrecoverableErrorOccurred -= GraphOnUnrecoverableErrorOccurred;
+            _output.Dispose();
+            _output = null;
+            DetachCallbacks();
+            _frameOutputNode = null;
+            graph.Dispose();
+
+            await InitializeEmptyGraphAsync(_audioSettings, format);
+            OnGraphRebuilt?.Invoke();
         }
 
         public event Action<AudioGraphUnrecoverableError> OnDeviceLost;
@@ -292,7 +309,8 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                 if (setting.PrimaryRenderDevice != null) requested.PrimaryRenderDevice = setting.PrimaryRenderDevice;
             }
             var graphResult = await AudioGraph.CreateAsync(requested);
-            if (requested != setting && graphResult.Status != AudioGraphCreationStatus.Success)
+            var formatFallback = requested != setting && graphResult.Status != AudioGraphCreationStatus.Success;
+            if (formatFallback)
                 graphResult = await AudioGraph.CreateAsync(setting);
             if (graphResult.Status != AudioGraphCreationStatus.Success)
                 throw graphResult.ExtendedError ?? new InvalidOperationException(graphResult.Status.ToString());
@@ -300,9 +318,12 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             try
             {
                 var output = new GraphOutput(graph, deviceId,
-                    source, settings.ExclusiveMode && settings.BitPerfect, OnRendererChanged);
+                    source, settings.ExclusiveMode && settings.BitPerfect, OnRendererChanged)
+                {
+                    UsedDefaultFormatFallback = formatFallback
+                };
                 await output.InitializeAsync(settings.ExclusiveMode);
-                output.SetMuted(_muted || (PlayerCreated ? _volume : settings.OutputVolume) == 0);
+                output.SetMuted(_muted || _volume == 0);
                 output.SetSuspended(_suspended);
                 return (graph, output);
             }
@@ -691,8 +712,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
             }
         }
 
-        // Called under _lifecycleGate both for device changes and before the next
-        // primary track is attached. Never change rates for a preloaded voice.
+        // Device and mode changes may need to migrate live inputs under _lifecycleGate.
         private async Task RebuildGraphAsync(AudioGraphAudioSetting audioGraphSetting, SourceFormat format)
         {
             _positionTimer.Stop();
@@ -1662,8 +1682,8 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
                     throw new InvalidOperationException("Source-rate output requires a single track.");
                 var format = await SourceFormat.ReadAsync(source.PlaybackSource, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_output.Source != format || _output.Failure.HasValue)
-                    await RebuildGraphAsync(_audioSettings, format);
+                if (_output.Source != format || _output.Failure.HasValue || _output.UsedDefaultFormatFallback)
+                    await ReplaceIdleGraphAsync(format);
                 cancellationToken.ThrowIfCancellationRequested();
             }
 

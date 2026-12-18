@@ -25,6 +25,7 @@ internal sealed class GraphOutput : IDisposable
     internal string DeviceId { get; }
     internal bool ExclusiveRequested => _tap != null || Failure.HasValue;
     internal SourceFormat Source { get; }
+    internal bool UsedDefaultFormatFallback { get; init; }
     internal bool BitPerfectRequested { get; }
     private readonly bool _canRouteDirect;
     internal bool Direct => _canRouteDirect && _tap != null;

@@ -78,22 +78,31 @@ public sealed class SourceFormatTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task Prepare_each_track_at_its_own_rate_or_report_a_mismatch()
     {
         using var player = new AudioGraphPlayer();
-        await player.InitializePlayer(new AudioGraphAudioSetting { ExclusiveMode = true, BitPerfect = true });
-        foreach (var rate in new[] { 44100, 48000, 96000, 44100 })
+        var settings = new AudioGraphAudioSetting { ExclusiveMode = true, BitPerfect = true };
+        await player.InitializePlayer(settings);
+        player.SetOutputVolume(0.25);
+        player.IsMuted = true;
+        foreach (var (rate, bits) in new[] { (44100, 16), (48000, 16), (96000, 16), (44100, 16),
+                                             (48000, 24), (48000, 24), (44100, 24), (96000, 24), (48000, 24) })
         {
+            var supportedRate = ExclusiveStream.ChooseGraphRate(settings.ResolvedDeviceId, (uint)rate);
             using var data = new InMemoryRandomAccessStream();
-            await data.WriteAsync(Wave(rate, 16, true).AsBuffer());
+            await data.WriteAsync(Wave(rate, bits, true).AsBuffer());
             data.Seek(0);
             using var source = new AudioGraphPlaybackSource(MediaSource.CreateFromStream(data, "audio/wav"));
             await player.ConnectPlaybackSourceAsync(source, new PlaybackOptions { AutoPlay = false, Speed = 1.5 });
             Check(player.SourceSampleRate == rate, $"Expected {rate}, detected {player.SourceSampleRate}.");
+            Check(player.Volume == 0.25 && player.IsMuted, "Changing rates reset volume or mute.");
             Check(!player.IsBitPerfectActive && !player.IsExclusiveActive, "Preparation claimed the device.");
+            if (supportedRate != 0)
+                Check(player.SampleRate == supportedRate, $"Expected {supportedRate} Hz for {rate}/{bits}, got {player.SampleRate} Hz.");
             if (player.SampleRate == rate)
                 Check(player.BitPerfectConfigured && player.GetPlaybackSourceSpeed(source) == 1,
-                    "Direct path was not configured at the source rate.");
+                    $"Direct path was not configured at {rate} Hz / {bits} bit.");
             else
                 Check(!player.BitPerfectConfigured, "Resampling must disqualify Bit-perfect.");
             player.DisconnectPlaybackSource(source);
