@@ -25,7 +25,7 @@ namespace HyPlayer.Features.Downloads.Services;
 internal static class DownloadManager
 {
     private const int MaxAlbumPicturesCacheSize = 64;
-    private static readonly object StateGate = new();
+    private static readonly object _stateGate = new();
     private static bool _timerStarted;
     private static int _tickPending;
     public static ObservableList<DownloadObject> DownloadLists { get; } = [];
@@ -38,9 +38,8 @@ internal static class DownloadManager
     private static INotificationService Notification => Ioc.Default.GetRequiredService<INotificationService>();
     private static IUIThreadDispatcher UIThreadDispatcher => Ioc.Default.GetRequiredService<IUIThreadDispatcher>();
     private static DownloadSettings DownloadSettings => Ioc.Default.GetRequiredService<DownloadSettings>();
-    private static LyricSettings LyricSettings => Ioc.Default.GetRequiredService<LyricSettings>();
+    private static ApiSettings ApiSettings => Ioc.Default.GetRequiredService<ApiSettings>();
     private static HttpClient HttpClient => Ioc.Default.GetRequiredService<HttpClient>();
-    private static ILyricProvidable LyricProvider => Ioc.Default.GetRequiredService<ILyricProvidable>();
 
     private static IReadOnlyList<IMusicResourceProvidable> MusicResourceProviders =>
         AppDepository.ResolveMultiple<IMusicResourceProvidable>();
@@ -74,7 +73,7 @@ internal static class DownloadManager
         }
 
         var isEmpty = DownloadLists.Count == 0;
-        lock (StateGate)
+        lock (_stateGate)
         {
             WritingTasks.RemoveAll(t => t.IsCompleted);
             if (isEmpty)
@@ -153,9 +152,8 @@ internal static class DownloadManager
             Notification,
             UIThreadDispatcher,
             DownloadSettings,
-            LyricSettings,
+            ApiSettings,
             HttpClient,
-            LyricProvider,
             MusicResourceProviders,
             QualityTagProvider,
             Diagnostics);
@@ -166,7 +164,7 @@ internal static class DownloadManager
         if (string.IsNullOrWhiteSpace(albumId))
             return;
 
-        lock (StateGate)
+        lock (_stateGate)
         {
             AlbumPicturesCache[albumId] = picture;
             TrimAlbumPicturesCache();
@@ -175,13 +173,13 @@ internal static class DownloadManager
 
     public static bool TryGetAlbumPicture(string albumId, out Picture picture)
     {
-        lock (StateGate)
+        lock (_stateGate)
             return AlbumPicturesCache.TryGetValue(albumId, out picture!);
     }
 
     public static void RegisterWritingTask(Task task)
     {
-        lock (StateGate)
+        lock (_stateGate)
             WritingTasks.Add(task);
     }
 
@@ -197,7 +195,7 @@ internal static class DownloadManager
 
     internal static void CleanupCompletedWritingTasks()
     {
-        lock (StateGate)
+        lock (_stateGate)
             WritingTasks.RemoveAll(t => t.IsCompleted);
     }
 
