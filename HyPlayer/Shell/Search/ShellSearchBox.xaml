@@ -7,7 +7,7 @@
         x:Name="SearchAutoSuggestBox"
         VerticalContentAlignment="Center"
         LostFocus="SearchBox_LostFocus"
-        PlaceholderText="搜索音乐、创作者与音乐视频"
+        PlaceholderText="搜索音乐、歌手与播客"
         QueryIcon="Find"
         QuerySubmitted="SearchBox_QuerySubmitted"
         SuggestionChosen="SearchBox_SuggestionChosen"
