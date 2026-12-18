@@ -8,7 +8,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
 {
     public partial class AudioGraphPlaybackSource : IPlaybackSource, IDisposable
     {
-        private bool disposedValue;
+        private bool _disposedValue;
 
         public string Name { get; set; } = string.Empty;
         public MediaSource PlaybackSource { get; internal set; }
@@ -64,14 +64,14 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
 
         protected virtual void Dispose(bool disposing)
         {
-            if (!disposedValue)
+            if (!_disposedValue)
             {
                 if (disposing)
                 {
                     PlaybackSource?.Dispose();
                 }
                 PlaybackSource = null;
-                disposedValue = true;
+                _disposedValue = true;
             }
         }
 
@@ -87,7 +87,7 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Models
         }
         public void ThrowExceptionIfDisposed()
         {
-            if (disposedValue) throw new ObjectDisposedException(nameof(AudioGraphPlaybackSource));
+            if (_disposedValue) throw new ObjectDisposedException(nameof(AudioGraphPlaybackSource));
         }
     }
 }
