@@ -226,6 +226,23 @@ public sealed class TrackTransitionTests
     }
 
     [Test]
+    public async Task Decoder_failure_detaches_the_failed_source_and_preserves_preload_volume()
+    {
+        var player = new DisposalTrackingPlayer { FailNextConnection = true };
+        var service = new ChopinAudioService(player, new PlaybackSettings());
+        var fallback = new GainResource(null);
+        var resource = new GainResource(null)
+        {
+            ResolveFallbackAsync = _ => Task.FromResult<MusicResourceBase?>(fallback)
+        };
+        var ticket = await service.CreateAudioTicketAsync(resource, false, 0.2);
+        Ensure(player.DisconnectCount == 1, "Failed source was not detached.");
+        Ensure(ticket.MusicResource == fallback && ticket.Volume == 0.2, "Incorrect fallback ticket.");
+        Ensure(player.PrimarySource is null, "Preloading unexpectedly replaced the primary source.");
+        await service.DisposeAudioTicketAsync(ticket);
+    }
+
+    [Test]
     public async Task Missing_gain_survives_disposal_and_consecutive_track_changes()
     {
         var player = new DisposalTrackingPlayer();
@@ -544,8 +561,14 @@ public sealed class TrackTransitionTests
         public IPlaybackSource PrimaryPlaybackSource => PrimarySource;
         public Task InitializePlayer(IAudioSettings settings) => Task.CompletedTask;
         public double ConnectedGain { get; private set; }
+        public bool FailNextConnection { get; set; }
         public Task ConnectPlaybackSourceAsync(IPlaybackSource playbackSource, PlaybackOptions options, CancellationToken cancellationToken = default)
         {
+            if (FailNextConnection)
+            {
+                FailNextConnection = false;
+                throw new NotSupportedException("Decoder unavailable.");
+            }
             ConnectedGain = options.AudioGain;
             if (options.SetAsPrimarySource) PrimarySource = playbackSource;
             return Task.CompletedTask;
@@ -588,6 +611,7 @@ public sealed class TrackTransitionTests
 
     private sealed class GainResource(double? gainDb) : FakeMusicResource, IChopinPlaybackSourceResource, IAudioGainMetadata
     {
+        public Func<CancellationToken, Task<MusicResourceBase?>>? ResolveFallbackAsync { get; init; }
         public double? SuggestedVolume => null;
         public bool SupportsAudioGain => true;
         public double? GainDb => gainDb;

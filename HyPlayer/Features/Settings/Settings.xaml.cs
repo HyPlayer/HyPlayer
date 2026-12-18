@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.ApplicationModel;
 using Windows.ApplicationModel.Core;
@@ -28,6 +29,7 @@ using HyPlayer.Application.Notifications;
 using HyPlayer.Application.Loading;
 using HyPlayer.Classes;
 using HyPlayer.Domain.Settings;
+using HyPlayer.Features.Account.Services;
 using HyPlayer.Features.Playback.DynamicCover;
 using HyPlayer.Features.History.Services;
 using HyPlayer.Features.Lyrics.Effects;
@@ -35,6 +37,7 @@ using HyPlayer.Features.Lyrics.Services;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.Features.Settings.Services;
 using HyPlayer.LyricRenderer.Abstraction;
+using HyPlayer.Platform.Playback.MediaSources;
 using HyPlayer.Platform.Runtime.Background;
 using HyPlayer.Platform.Storage.Cache;
 using HyPlayer.Platform.SystemServices;
@@ -86,6 +89,7 @@ public sealed partial class Settings : Page
     private int _elapse = 10;
 
     private bool _isUpdatingControls;
+    private CancellationTokenSource? _dolbyTest;
 
     private readonly AudioGraphPlayer _audioPlayer = Ioc.Default.GetRequiredService<AudioGraphPlayer>();
     public PlaybackSettings Playback { get; } = Ioc.Default.GetRequiredService<PlaybackSettings>();
@@ -243,6 +247,7 @@ public sealed partial class Settings : Page
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        _dolbyTest?.Cancel();
         _audioPlayer.OutputChanged -= OnOutputChanged;
         base.OnNavigatedFrom(e);
 
@@ -651,6 +656,47 @@ public sealed partial class Settings : Page
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
     {
         await UpdateManager.PopupVersionCheck();
+    }
+
+    private async void TestDolbyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_dolbyTest is not null) return;
+        if (!Ioc.Default.GetRequiredService<IAuthService>().IsLoggedIn)
+        {
+            DolbyAtmosCard.Description = "账号未登录";
+            return;
+        }
+        if (_audioPlayer.IsExclusiveActive)
+        {
+            _notification.ShowMessage("请先暂停播放", "独占输出正在使用音频设备，暂时无法测试解码。");
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        _dolbyTest = timeout;
+        TestDolbyButton.IsEnabled = false;
+        TestDolbyButton.Content = "测试中…";
+        try
+        {
+            var resolver = Ioc.Default.GetRequiredService<NeteaseSongUrlResolver>();
+            var message = await DolbyDecodeTest.RunAsync(resolver, Playback.AudioRenderDevice, timeout.Token);
+            timeout.Token.ThrowIfCancellationRequested();
+            DolbyAtmosCard.Description = message;
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsLoaded) DolbyAtmosCard.Description = "测试超时，请检查网络和音频设备后重试。";
+        }
+        catch (Exception ex)
+        {
+            DolbyAtmosCard.Description = $"无法完成解码测试，请检查系统解码器和音频设备（0x{ex.HResult:X8}）。";
+        }
+        finally
+        {
+            _dolbyTest = null;
+            TestDolbyButton.IsEnabled = true;
+            TestDolbyButton.Content = "测试解码";
+        }
     }
 
     private void ComboBoxSongBr_SelectionChanged(object sender, SelectionChangedEventArgs e)

@@ -43,6 +43,12 @@ public partial class PlaybackSettings : SettingsBase
         set => SetSettings(nameof(AudioRate), value);
     }
 
+    public bool PreferDolbyAtmos
+    {
+        get => GetSettings(nameof(PreferDolbyAtmos), false);
+        set => SetSettings(nameof(PreferDolbyAtmos), value);
+    }
+
     /// <summary>Current track transition identifier (dir/gap/xfd).</summary>
     public string TransitionId
     {

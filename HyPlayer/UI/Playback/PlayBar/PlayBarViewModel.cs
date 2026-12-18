@@ -421,6 +421,7 @@ public partial class PlayBarViewModel : ObservableObject
             "jyeffect" => "高清环绕声",
             "sky" => "沉浸环绕声",
             "jymaster" => "超清母带",
+            "dolby" => "Dolby Atmos",
             _ => string.Empty
         };
     }

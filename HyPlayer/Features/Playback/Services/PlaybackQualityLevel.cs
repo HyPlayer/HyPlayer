@@ -19,7 +19,7 @@ internal static class PlaybackQualityLevel
     internal static string Resolve(string? level, string? bitRate, bool isProgramme)
     {
         var measured = FromBitRate(bitRate);
-        if (isProgramme && measured.Length > 0)
+        if (isProgramme && level != "dolby" && measured.Length > 0)
             return measured;
 
         return string.IsNullOrWhiteSpace(level) ? measured : level;

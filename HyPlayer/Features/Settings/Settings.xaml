@@ -485,6 +485,23 @@
                                                 <ComboBoxItem Content="超清母带 (Master)" Tag="jymaster" />
                                             </ComboBox>
                                         </controls3:SettingsCard>
+                                        <controls3:SettingsCard
+                                            x:Name="DolbyAtmosCard"
+                                            Description="需要相应会员权益和系统解码支持。不可用时按上方的在线播放音质播放。"
+                                            Header="优先播放杜比全景声">
+                                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                                <Button
+                                                    x:Name="TestDolbyButton"
+                                                    Click="TestDolbyButton_Click"
+                                                    Content="测试解码"
+                                                    ToolTipService.ToolTip="使用当前账号静音测试网易云杜比全景声音源，不影响播放队列。" />
+                                                <ToggleSwitch
+                                                    MinWidth="10"
+                                                    VerticalAlignment="Center"
+                                                    AutomationProperties.Name="优先播放杜比全景声"
+                                                    IsOn="{x:Bind Playback.PreferDolbyAtmos, Mode=TwoWay}" />
+                                            </StackPanel>
+                                        </controls3:SettingsCard>
                                         <controls3:SettingsCard Header="歌曲下载音质">
                                             <ComboBox
                                                 x:Name="ComboBoxSongDownloadBr"

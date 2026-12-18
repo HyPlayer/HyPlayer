@@ -310,6 +310,26 @@ public sealed class ChopinAudioService :
     {
         ctk.ThrowIfCancellationRequested();
         await EnsurePlayerInitializedAsync(ctk).ConfigureAwait(false);
+        try
+        {
+            return await ConnectTicketAsync(musicResource, setAsPrimarySource, initialVolume, ctk);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException &&
+                                   musicResource is IChopinPlaybackSourceResource { ResolveFallbackAsync: { } fallback })
+        {
+            // AudioGraph can reject a valid stream on systems without its decoder.
+            // The failed source has been detached. Retry once with the new resource's metadata.
+            ctk.ThrowIfCancellationRequested();
+            var alternative = await fallback(ctk).ConfigureAwait(false);
+            if (alternative is null) throw;
+            return await ConnectTicketAsync(alternative, setAsPrimarySource, initialVolume, ctk);
+        }
+    }
+
+    private async Task<ChopinAudioTicket> ConnectTicketAsync(
+        MusicResourceBase musicResource, bool setAsPrimarySource, double? initialVolume, CancellationToken ctk)
+    {
+        ctk.ThrowIfCancellationRequested();
         if (musicResource is not IChopinPlaybackSourceResource && musicResource.Uri is null)
             throw new ArgumentException("Music resource must have a Uri.", nameof(musicResource));
 

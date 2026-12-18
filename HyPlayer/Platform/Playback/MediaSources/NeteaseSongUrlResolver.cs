@@ -35,20 +35,22 @@ public sealed class NeteaseSongUrlResolver
         return ResolveAsync(songId, _playbackSettings.AudioRate, ct);
     }
 
-    public async Task<ResolvedSongUrl?> ResolveAsync(string songId, string level, CancellationToken ct)
+    public async Task<ResolvedSongUrl?> ResolveAsync(string songId, string level, CancellationToken ct,
+        bool allowDolby = true)
     {
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(songId))
             return null;
 
-        var cacheKey = $"{songId}_{level}";
+        var preferDolby = allowDolby && _playbackSettings.PreferDolbyAtmos;
+        var cacheKey = preferDolby ? $"{songId}_dolby_{level}" : $"{songId}_{level}";
         if (!_cache.TryGetValue(cacheKey, out var cached) || DateTime.UtcNow - cached.FetchedAt >= _cacheLifetime)
         {
             cached = await SimpleCacher
                 .GetOrCreateCacheAsync<CachedSongUrl>(
                     CacheType.SongUrl,
                     cacheKey,
-                    () => FetchAsync(songId, level, ct),
+                    () => FetchAsync(songId, level, preferDolby, ct),
                     _cacheLifetime,
                     cancellationToken: ct)
                 .ConfigureAwait(false);
@@ -76,12 +78,33 @@ public sealed class NeteaseSongUrlResolver
             : null;
     }
 
-    private async Task<CachedSongUrl?> FetchAsync(string songId, string level, CancellationToken ct)
+    internal async Task<CachedSongUrl> FetchAsync(string songId, string level, bool preferDolby, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        if (preferDolby && await TryRequestDolbyAsync(songId, ct).ConfigureAwait(false) is { } dolby)
+            return new CachedSongUrl(dolby.Item, DateTime.UtcNow);
+
         var item = await RetryPolicies.UrlFetch
             .ExecuteAsync(() => RequestAsync(songId, level, ct))
             .ConfigureAwait(false);
         return new CachedSongUrl(item, DateTime.UtcNow);
+    }
+
+    internal async Task<ResolvedSongUrl?> TryRequestDolbyAsync(string songId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var result = await _provider.RequestAsync(new DesktopSongUrlApi(),
+            new SongUrlRequest { Id = songId, Level = "dolby" }, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        // A 200 response can be AV3A or a lower quality unrelated to the user's preference.
+        // The API also reports encodeType=mp3 on DD+ tracks. Check the actual container.
+        if (result.IsSuccess && result.Value?.SongUrls is
+            [{ Code: 200, Level: "dolby", Type: "mp4" or "m4a", FreeTrialInfo: null } dolby]
+            && dolby.Id == songId && Uri.TryCreate(dolby.Url, UriKind.Absolute, out var uri)
+            && uri.Scheme is "https" or "http")
+            return new ResolvedSongUrl(uri, dolby);
+
+        return null;
     }
 
     private async Task<SongUrlResponse.SongUrlItem> RequestAsync(string songId, string level, CancellationToken ct)
