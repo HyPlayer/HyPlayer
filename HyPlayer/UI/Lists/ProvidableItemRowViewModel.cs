@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using Windows.UI.Xaml;
 using CommunityToolkit.Mvvm.ComponentModel;
 using HyPlayer.Domain;
-using ObservableCollections;
 using HyPlayer.PlayCore.Abstraction.Models;
 using HyPlayer.PlayCore.Abstraction.Models.Containers;
 using HyPlayer.PlayCore.Abstraction.Models.SingleItems;
@@ -22,12 +21,8 @@ public sealed partial class ProvidableItemRowViewModel : ObservableObject
     public required string LineTwo { get; init; }
     public required string LineThree { get; init; }
     public required string? CoverUrl { get; init; }
-    public required string? RichMediaId { get; init; }
-    public required bool CanOpenComments { get; init; }
-    public required bool CanOpenRichMedia { get; init; }
     public required bool CanOpenCreators { get; init; }
     public required bool CanDownload { get; init; }
-    public required bool CanCollect { get; init; }
     public required bool IsAvailable { get; init; }
     public required IReadOnlyList<PersonBase> Creators { get; init; }
     public required AlbumBase? Album { get; init; }
@@ -45,6 +40,13 @@ public sealed partial class ProvidableItemRowViewModel : ObservableObject
     public bool HasLineTwo => !string.IsNullOrWhiteSpace(LineTwo);
     public bool HasLineThree => !string.IsNullOrWhiteSpace(LineThree);
     public bool HasTranslation => !string.IsNullOrWhiteSpace(Translation);
+    public string AccessibleName => HasLineOne ? $"{Title} - {LineOne}" : Title;
+
+    public override string ToString()
+    {
+        return AccessibleName;
+    }
+
     public SingleSongBase? AsPlayableSong => Item as SingleSongBase;
     public Visibility CurrentVisible => IsCurrent ? Visibility.Visible : Visibility.Collapsed;
     public Visibility LineOneVisible => HasLineOne ? Visibility.Visible : Visibility.Collapsed;
@@ -83,10 +85,4 @@ public sealed partial class ProvidableItemRowViewModel : ObservableObject
         var separator = coverUrl.Contains('?') ? '&' : '?';
         return Uri.TryCreate($"{coverUrl}{separator}param={size}", UriKind.Absolute, out var uri) ? uri : null;
     }
-}
-
-public sealed partial class ProvidableItemRowGroup(IEnumerable<ProvidableItemRowViewModel> items)
-    : ObservableList<ProvidableItemRowViewModel>(items)
-{
-    public string Key { get; set; } = string.Empty;
 }
