@@ -13,6 +13,6 @@ namespace HyPlayer.UWP.Chopin.Abstractions.Interfaces
         void UpdatePlaybackStatus(PlaybackStatus status);
         void OnPositionChange(SystemMediaTransportControlsTimelineProperties position);
         void UpdateDisplayInfo(string title, string artist, string albumTitle, string? trackIdentity);
-        void UpdateThumbnail(RandomAccessStreamReference thumbnail);
+        void UpdateThumbnail(RandomAccessStreamReference? thumbnail);
     }
 }

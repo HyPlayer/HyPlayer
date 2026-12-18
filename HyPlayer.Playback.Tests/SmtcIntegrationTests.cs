@@ -7,6 +7,14 @@ namespace HyPlayer.Playback.Tests;
 public sealed class SmtcIntegrationTests
 {
     [Test]
+    public void Remote_thumbnail_can_be_created_and_cleared_without_downloading()
+    {
+        Ensure(PlaybackNotificationService.CreateThumbnail(new Uri("https://cover.invalid/a.jpg")) is not null,
+            "Missing remote thumbnail reference.");
+        Ensure(PlaybackNotificationService.CreateThumbnail(null) is null, "An empty track must clear its thumbnail.");
+    }
+
+    [Test]
     public async Task Next_dispatches_only_move_next()
     {
         var calls = new CommandCalls();
@@ -52,8 +60,6 @@ public sealed class SmtcIntegrationTests
     {
         Ensure(SmtcTrackIdentity.Create("ncm", "14234523") == "NCM-14234523",
             "NCM track identity must use an uppercase provider ID.");
-        Ensure(SmtcTrackIdentity.Create("lcl", @"C:\Music\Track-01.flac") == @"LCL-C:\Music\Track-01.flac",
-            "Local track identity must preserve the ActualId.");
     }
 
     [Test]

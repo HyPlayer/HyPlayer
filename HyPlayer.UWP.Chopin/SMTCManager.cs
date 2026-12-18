@@ -53,10 +53,8 @@ namespace HyPlayer.UWP.Chopin
             updater.Update();
         }
 
-        public void UpdateThumbnail(RandomAccessStreamReference thumbnail)
+        public void UpdateThumbnail(RandomAccessStreamReference? thumbnail)
         {
-            if (thumbnail is null) return;
-
             var updater = _smtc.DisplayUpdater;
             updater.Type = MediaPlaybackType.Music;
             updater.Thumbnail = thumbnail;
