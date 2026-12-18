@@ -40,8 +40,3 @@ public sealed class JsonObjectStringConverter : JsonConverter<JsonObjectStringWr
         writer.WritePropertyName(value.Value ?? string.Empty);
     }
 }
-
-public sealed class JsonObjectStringWrapper(string? value)
-{
-    public string? Value { get; set; } = value;
-}
