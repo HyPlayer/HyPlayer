@@ -4,15 +4,17 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:classes="using:HyPlayer.Domain.Music"
     xmlns:controls="using:CommunityToolkit.WinUI.Controls"
-    xmlns:converters="using:CommunityToolkit.WinUI.Converters"
     xmlns:core="using:Microsoft.Xaml.Interactivity"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:frieren="using:Microsoft.Toolkit.Uwp.UI.Controls"
+    xmlns:hyplayer="using:HyPlayer.Platform.Xaml"
     xmlns:interactivity="using:Microsoft.Xaml.Interactivity"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:media="using:CommunityToolkit.WinUI.Media"
     xmlns:muxc="using:Microsoft.UI.Xaml.Controls"
+    xmlns:settings="using:HyPlayer.Domain.Settings"
     xmlns:ui="using:CommunityToolkit.WinUI"
+    xmlns:uiControls="using:HyPlayer.UI.Controls"
     NavigationCacheMode="Disabled"
     mc:Ignorable="d">
     <Page.Resources>
@@ -121,14 +123,6 @@
                     </DataTemplate>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
-            <converters:BoolToObjectConverter
-                x:Key="BoolToVisibilityInverseConverter"
-                FalseValue="Visible"
-                TrueValue="Collapsed" />
-            <converters:BoolToObjectConverter
-                x:Key="BoolToOpacityConverter"
-                FalseValue="0."
-                TrueValue="0.5" />
         </ResourceDictionary>
 
     </Page.Resources>
@@ -141,18 +135,16 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <Grid Grid.Row="0">
-                    <Grid x:Name="AcrylicGrid">
-                        <Border x:Name="RectangleImageBack">
-                            <Border.Background>
-                                <ImageBrush Stretch="UniformToFill">
-                                    <ImageBrush.ImageSource>
-                                        <BitmapImage UriSource="{x:Bind ViewModel.User.AvatarUrl, Mode=OneWay}" />
-                                    </ImageBrush.ImageSource>
-                                </ImageBrush>
-                            </Border.Background>
-                        </Border>
-                        <Border x:Name="RectangleImageAcrylic" Background="{ThemeResource MePageAcrylicBrush}" />
-                    </Grid>
+                    <Border>
+                        <Border.Background>
+                            <ImageBrush Stretch="UniformToFill">
+                                <ImageBrush.ImageSource>
+                                    <BitmapImage UriSource="{x:Bind ViewModel.User.AvatarUrl, Mode=OneWay}" />
+                                </ImageBrush.ImageSource>
+                            </ImageBrush>
+                        </Border.Background>
+                        <Border Background="{ThemeResource MePageAcrylicBrush}" Visibility="{x:Bind settings:UISettings.AcrylicAvailability}" />
+                    </Border>
 
                     <controls:DockPanel
                         x:Name="GridPersonalInformation"
@@ -190,6 +182,7 @@
                                 Foreground="{ThemeResource ApplicationForegroundThemeBrush}"
                                 IsTextSelectionEnabled="True"
                                 Text="{x:Bind ViewModel.User.Description, Mode=OneWay}" />
+                            <uiControls:LoadStateView HorizontalAlignment="Left" State="{x:Bind ViewModel.ProfileLoad}" />
                         </StackPanel>
                     </controls:DockPanel>
                 </Grid>
@@ -237,6 +230,11 @@
                                 <muxc:StackLayout Orientation="Vertical" />
                             </muxc:ItemsRepeater.Layout>
                         </muxc:ItemsRepeater>
+                        <uiControls:LoadStateView
+                            MinHeight="150"
+                            Margin="0,60,0,20"
+                            VerticalAlignment="Top"
+                            State="{x:Bind ViewModel.MyPlaylistLoad}" />
 
                     </Grid>
                     <Grid
@@ -271,6 +269,11 @@
                             </muxc:ItemsRepeater.Layout>
 
                         </muxc:ItemsRepeater>
+                        <uiControls:LoadStateView
+                            MinHeight="150"
+                            Margin="0,60,0,20"
+                            VerticalAlignment="Top"
+                            State="{x:Bind ViewModel.LikedPlaylistLoad}" />
                     </Grid>
                 </Grid>
             </Grid>
