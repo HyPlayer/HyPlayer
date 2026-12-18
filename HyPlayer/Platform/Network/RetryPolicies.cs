@@ -127,44 +127,6 @@ public static class RetryPolicies
             });
 
     /// <summary>
-    ///     NCM 文件加载重试策略
-    ///     适用于 NCM 文件解析
-    /// </summary>
-    public static AsyncRetryPolicy NcmFileLoadPolicy { get; } = Policy
-        .Handle<Exception>(ex =>
-            ex is IOException ||
-            ex is UnauthorizedAccessException ||
-            ex is ArgumentException ||
-            ex.Message.Contains("NCM 文件格式不正确"))
-        .WaitAndRetryAsync(
-            2,
-            attempt => TimeSpan.FromMilliseconds(300 * attempt),
-            (exception, timespan, retryCount, context) =>
-            {
-                Debug.WriteLine(
-                    $"NCM 文件加载重试 {retryCount}: {exception.Message}, 等待 {timespan.TotalMilliseconds} 毫秒");
-            });
-
-    /// <summary>
-    ///     本地文件加载重试策略
-    ///     适用于本地文件访问
-    /// </summary>
-    public static AsyncRetryPolicy LocalFileLoadPolicy { get; } = Policy
-        .Handle<Exception>(ex =>
-            ex is IOException ||
-            ex is UnauthorizedAccessException ||
-            ex is ArgumentException ||
-            ex is InvalidOperationException)
-        .WaitAndRetryAsync(
-            2,
-            attempt => TimeSpan.FromMilliseconds(200 * attempt),
-            (exception, timespan, retryCount, context) =>
-            {
-                Debug.WriteLine(
-                    $"本地文件加载重试 {retryCount}: {exception.Message}, 等待 {timespan.TotalMilliseconds} 毫秒");
-            });
-
-    /// <summary>
     ///     文件访问重试策略
     ///     适用于文件选择和权限操作
     /// </summary>

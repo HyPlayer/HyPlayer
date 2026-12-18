@@ -8,7 +8,7 @@ public class DumpInfo
 {
     public PlaybackCurrentItemSnapshot CurrentSong { get; set; }
     public string CurrentPlaySource { get; set; }
-    public CommentUserInfo CurrentUser { get; set; }
+    public UserInfo CurrentUser { get; set; }
     public string DeviceId { get; set; }
     public bool IsInBackground { get; set; }
     public bool IsLowCache { get; set; }
