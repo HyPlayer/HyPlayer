@@ -1,15 +1,17 @@
 using System;
 using Windows.UI.Xaml.Data;
-using LiteFM.Abstractions;
 
 namespace HyPlayer.UI.Converters;
 
-public partial class SessionToStringConverter : IValueConverter
+public abstract class BoolToLikeConverterBase : IValueConverter
 {
+    protected abstract string TrueValue { get; }
+
+    protected abstract string FalseValue { get; }
+
     public object Convert(object value, Type targetType, object parameter, string language)
     {
-        if (value is LastFMSession session && session.HasLogined) return session.Name;
-        return string.Empty;
+        return value is true ? TrueValue : FalseValue;
     }
 
     public object ConvertBack(object value, Type targetType, object parameter, string language)

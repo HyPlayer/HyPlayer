@@ -183,7 +183,7 @@ public sealed partial class PivotExHeaderView : ListView
     [GeneratedBindableCustomProperty]
     private sealed partial class PivotItemHeaderWrapper : INotifyPropertyChanged, IDisposable
     {
-        private static readonly PropertyChangedEventArgs HeaderPropertyChangedEventArgs = new(nameof(Header));
+        private static readonly PropertyChangedEventArgs _headerPropertyChangedEventArgs = new(nameof(Header));
         private readonly long _headerPropertyToken;
         private PivotItem? _pivotItem;
 
@@ -209,7 +209,7 @@ public sealed partial class PivotExHeaderView : ListView
         }
 
         private void OnHeaderPropertyChanged(DependencyObject sender, DependencyProperty dependencyProperty) =>
-            PropertyChanged?.Invoke(this, HeaderPropertyChangedEventArgs);
+            PropertyChanged?.Invoke(this, _headerPropertyChangedEventArgs);
     }
 
     private sealed partial class PivotHeaderTemplateSelector : DataTemplateSelector

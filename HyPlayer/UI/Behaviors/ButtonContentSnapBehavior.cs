@@ -271,12 +271,3 @@ public class ButtonContentSnapBehavior : Behavior<ButtonBase>
         return null;
     }
 }
-
-public enum ButtonContentSnapType
-{
-    None,
-    Left,
-    Top,
-    Right,
-    Bottom
-}

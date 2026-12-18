@@ -7,14 +7,11 @@ namespace HyPlayer.UI.Controls;
 
 public sealed partial class ExpandableTextBox : UserControl
 {
-    public static readonly DependencyProperty ButtonTextProperty = DependencyProperty.Register(
-        "ButtonText", typeof(string), typeof(ExpandableTextBox), new PropertyMetadata("展开"));
-
     public static readonly DependencyProperty SelectableProperty = DependencyProperty.Register(
         "Selectable", typeof(bool), typeof(ExpandableTextBox), new PropertyMetadata(true));
 
     public static readonly DependencyProperty TextProperty = DependencyProperty.Register(
-        "Text", typeof(string), typeof(ExpandableTextBox), new PropertyMetadata(default(string)));
+        "Text", typeof(string), typeof(ExpandableTextBox), new PropertyMetadata(default(string), OnTextChanged));
 
     public static readonly DependencyProperty MaxLinesProperty = DependencyProperty.Register(
         "MaxLines", typeof(int), typeof(ExpandableTextBox), new PropertyMetadata(3, OnMaxLinesChanged));
@@ -23,23 +20,20 @@ public sealed partial class ExpandableTextBox : UserControl
         "TextWrapping", typeof(TextWrapping), typeof(ExpandableTextBox),
         new PropertyMetadata(default(TextWrapping)));
 
-#pragma warning disable IDE1006 // Dependency property identifiers follow the XAML XxxProperty convention.
-    private static readonly DependencyProperty ActualMaxLineProperty = DependencyProperty.Register(
-        "ActualMaxLine", typeof(int), typeof(ExpandableTextBox), new PropertyMetadata(3));
-#pragma warning restore IDE1006
-
-    private bool _isExpanded;
+    public static readonly DependencyProperty ExpandedMaxHeightProperty = DependencyProperty.Register(
+        "ExpandedMaxHeight", typeof(double), typeof(ExpandableTextBox),
+        new PropertyMetadata(double.PositiveInfinity));
 
     public ExpandableTextBox()
     {
         InitializeComponent();
-        ExpandButton.Visibility = Visibility.Collapsed;
+        MyTextBlock.MaxLines = MaxLines;
     }
 
-    public string ButtonText
+    public double ExpandedMaxHeight
     {
-        get => (string)GetValue(ButtonTextProperty);
-        set => SetValue(ButtonTextProperty, value);
+        get => (double)GetValue(ExpandedMaxHeightProperty);
+        set => SetValue(ExpandedMaxHeightProperty, value);
     }
 
     public bool Selectable
@@ -67,40 +61,26 @@ public sealed partial class ExpandableTextBox : UserControl
         set => SetValue(TextWrappingProperty, value);
     }
 
-    private int ActualMaxLine
+    private static void OnTextChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
     {
-        get => (int)GetValue(ActualMaxLineProperty);
-        set => SetValue(ActualMaxLineProperty, value);
+        var control = (ExpandableTextBox)sender;
+        control.ExpandButton.IsChecked = false;
+        control.UpdatePreview();
     }
 
-    private static void OnMaxLinesChanged(DependencyObject dependencyObject,
-        DependencyPropertyChangedEventArgs args)
-    {
-        if (dependencyObject is ExpandableTextBox control && !control._isExpanded)
-            control.ActualMaxLine = (int)args.NewValue;
-    }
+    private static void OnMaxLinesChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+        => ((ExpandableTextBox)sender).UpdatePreview();
 
     private void MyTextBlock_IsTextTrimmedChanged(TextBlock sender, IsTextTrimmedChangedEventArgs args)
-    {
-        if (MyTextBlock.IsTextTrimmed || _isExpanded)
-            ExpandButton.Visibility = Visibility.Visible;
-        else
-            ExpandButton.Visibility = Visibility.Collapsed;
-    }
+        => UpdatePreview();
 
-    private void ExpandOrCollapseText(object sender, RoutedEventArgs e)
-    {
-        if (_isExpanded)
-        {
-            ButtonText = "展开";
-            ActualMaxLine = MaxLines;
-        }
-        else
-        {
-            ButtonText = "收起";
-            ActualMaxLine = int.MaxValue;
-        }
+    private void ExpandOrCollapseText(object sender, RoutedEventArgs e) => UpdatePreview();
 
-        _isExpanded = !_isExpanded;
+    private void UpdatePreview()
+    {
+        var expanded = ExpandButton.IsChecked == true;
+        MyTextBlock.MaxLines = expanded ? 0 : MaxLines;
+        ExpandButton.Content = expanded ? "收起" : "展开";
+        ExpandButton.Visibility = expanded || MyTextBlock.IsTextTrimmed ? Visibility.Visible : Visibility.Collapsed;
     }
 }

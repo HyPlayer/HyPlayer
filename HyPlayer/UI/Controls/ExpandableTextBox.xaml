@@ -8,20 +8,26 @@
     d:DesignWidth="400"
     mc:Ignorable="d">
     <StackPanel>
-        <TextBlock
-            x:Name="MyTextBlock"
-            FontSize="{x:Bind FontSize, Mode=OneWay}"
-            FontWeight="{x:Bind FontWeight, Mode=OneWay}"
-            Foreground="{x:Bind Foreground, Mode=OneWay}"
-            IsTextSelectionEnabled="{x:Bind Selectable, Mode=OneWay}"
-            IsTextTrimmedChanged="MyTextBlock_IsTextTrimmedChanged"
-            MaxLines="{x:Bind ActualMaxLine, Mode=OneWay}"
-            Text="{x:Bind Text, Mode=OneWay}"
-            TextWrapping="{x:Bind TextWrapping, Mode=OneWay}" />
-        <HyperlinkButton
+        <ScrollViewer
+            MaxHeight="{x:Bind ExpandedMaxHeight, Mode=OneWay}"
+            HorizontalScrollBarVisibility="Disabled"
+            HorizontalScrollMode="Disabled"
+            VerticalScrollBarVisibility="Auto">
+            <TextBlock
+                x:Name="MyTextBlock"
+                FontSize="{x:Bind FontSize, Mode=OneWay}"
+                FontWeight="{x:Bind FontWeight, Mode=OneWay}"
+                Foreground="{x:Bind Foreground, Mode=OneWay}"
+                IsTextSelectionEnabled="{x:Bind Selectable, Mode=OneWay}"
+                IsTextTrimmedChanged="MyTextBlock_IsTextTrimmedChanged"
+                TextTrimming="CharacterEllipsis"
+                Text="{x:Bind Text, Mode=OneWay}"
+                TextWrapping="{x:Bind TextWrapping, Mode=OneWay}" />
+        </ScrollViewer>
+        <ToggleButton
             x:Name="ExpandButton"
-            Margin="-12,0,0,0"
+            Visibility="Collapsed"
             Click="ExpandOrCollapseText"
-            Content="{x:Bind ButtonText, Mode=OneWay}" />
+            Content="展开" />
     </StackPanel>
 </UserControl>

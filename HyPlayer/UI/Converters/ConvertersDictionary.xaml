@@ -10,7 +10,6 @@
     <classes:PlayBarImageRadiusConverter x:Key="PlayBarImageRadiusConverter" />
     <classes:ImageUrlToImageSourceConverter x:Key="ImageUrlToImageSourceConverter" />
     <classes:PausedToStringConverter x:Key="PausedToStringConverter" />
-    <classes:AlbumShadowConverter x:Key="ShadowConverter" />
     <classes:ReversedBooleanToVisibilityConverter x:Key="ReversedBooleanToVisibilityConverter" />
     <classes:EnumToIntConverter x:Key="EnumToIntConverter" />
     <classes:DateConverter x:Key="DateConverter" />
@@ -18,9 +17,6 @@
     <classes:EmptyStringToVisibilityConverter x:Key="EmptyStringToVisibilityConverter" />
     <classes:ShaderConverter x:Key="ShaderConverter" />
     <classes:LuminousConverter x:Key="LuminousConverter" />
-    <classes:SessionToStringConverter x:Key="SessionToStringConverter" />
-    <classes:SessionToVisibilityConverter x:Key="SessionToVisibilityConverter" />
-    <classes:SessionToVisibilityReverseConverter x:Key="SessionToVisibilityReverseConverter" />
     <classes:BoolToLikeIconConverter x:Key="BoolToLikeIconConverter" />
     <classes:BoolToLikeStringConverter x:Key="BoolToLikeStringConverter" />
 </ResourceDictionary>
