@@ -4,126 +4,27 @@
     x:Class="HyPlayer.Features.Home.HomePage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:animations="using:CommunityToolkit.WinUI.Animations"
     xmlns:behaviors="using:HyPlayer.UI.Behaviors"
     xmlns:home="using:HyPlayer.Features.Home"
-    xmlns:communityBehaviors="using:CommunityToolkit.WinUI.Behaviors"
     xmlns:controls="using:HyPlayer.UI.Controls"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:hyplayer="using:HyPlayer.Platform.Xaml"
     xmlns:lists="using:HyPlayer.UI.Lists"
-    xmlns:interactivity="using:Microsoft.Xaml.Interactivity"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:media="using:CommunityToolkit.WinUI.Media"
     xmlns:muxc="using:Microsoft.UI.Xaml.Controls"
-    xmlns:ui="using:CommunityToolkit.WinUI"
     mc:Ignorable="d">
     <Page.Resources>
-        <DataTemplate x:Key="RecommendedCardTemplate" x:DataType="home:HomeContainerCardViewModel">
-            <ListViewItem
-                x:Name="Card"
-                Width="256"
-                Height="128"
-                AutomationProperties.Name="{x:Bind Name}"
-                Margin="2,10"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="8"
-                Tag="{x:Bind}"
-                Tapped="Card_Tapped">
-                <ui:Effects.Shadow>
-                    <media:AttachedCardShadow
-                        BlurRadius="0"
-                        CornerRadius="0"
-                        Opacity="0.4" />
-                </ui:Effects.Shadow>
-                <Grid HorizontalAlignment="Left" RightTapped="{x:Bind hyplayer:XamlHelpers.UIElement_RightTapped}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="100" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Border
-                        Grid.Column="0"
-                        HorizontalAlignment="Left"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1"
-                        CornerRadius="6">
-                        <Image Source="{x:Bind CoverUrl}" Stretch="Uniform" />
-                    </Border>
-                    <Grid
-                        Grid.Column="1"
-                        Margin="16,4,0,4"
-                        RowSpacing="4">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <TextBlock
-                            Grid.Row="0"
-                            FontSize="14"
-                            FontWeight="SemiBold"
-                            MaxLines="1"
-                            Text="{x:Bind Name}"
-                            TextTrimming="CharacterEllipsis"
-                            ToolTipService.ToolTip="{x:Bind Name}" />
-                        <TextBlock
-                            Grid.Row="1"
-                            FontSize="14"
-                            Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}"
-                            MaxLines="1"
-                            Text="{x:Bind CreatorName}"
-                            TextTrimming="CharacterEllipsis"
-                            ToolTipService.ToolTip="{x:Bind CreatorName}" />
-                    </Grid>
-
-                    <Grid.ContextFlyout>
-                        <MenuFlyout>
-                            <MenuFlyoutItem
-                                Click="MenuFlyoutItem_Click"
-                                CommandParameter="{x:Bind}"
-                                Icon="Play"
-                                Text="播放全部" />
-                            <MenuFlyoutItem
-                                x:Name="ItemPublicPlayList"
-                                Click="ItemPublicPlayList_Click"
-                                CommandParameter="{x:Bind}"
-                                Icon="People"
-                                Text="公开此歌单" />
-                            <MenuFlyoutItem
-                                x:Name="ItemDelPlayList"
-                                Click="ItemDelPlayList_Click"
-                                CommandParameter="{x:Bind}"
-                                Foreground="Red"
-                                Icon="Delete"
-                                Text="删除此歌单" />
-                        </MenuFlyout>
-                    </Grid.ContextFlyout>
-                </Grid>
-            </ListViewItem>
-        </DataTemplate>
-
         <DataTemplate x:Key="ToplistCardTemplate" x:DataType="home:HomeContainerCardViewModel">
-            <ListViewItem
-                x:Name="Card"
+            <Border
                 Width="256"
                 Height="128"
-                AutomationProperties.AccessibilityView="Raw"
+                Padding="12,0"
                 AutomationProperties.Name="{x:Bind Name}"
                 Margin="2,10"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
-                CornerRadius="8"
-                Tag="{x:Bind}"
-                Tapped="Card_Tapped">
-                <ui:Effects.Shadow>
-                    <media:AttachedCardShadow
-                        BlurRadius="0"
-                        CornerRadius="0"
-                        Opacity="0.4" />
-                </ui:Effects.Shadow>
-                <Grid HorizontalAlignment="Left">
+                CornerRadius="8">
+                <Grid HorizontalAlignment="Left" VerticalAlignment="Center">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="100" />
                         <ColumnDefinition Width="*" />
@@ -184,7 +85,7 @@
                         </MenuFlyout>
                     </Grid.ContextFlyout>
                 </Grid>
-            </ListViewItem>
+            </Border>
         </DataTemplate>
         <DataTemplate x:Key="RecommendedSongCardTemplate" x:DataType="lists:ProvidableItemRowViewModel">
             <ListViewItem
@@ -198,15 +99,7 @@
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
-                CornerRadius="8"
-                Tag="{x:Bind}"
-                Tapped="Card_Tapped">
-                <ui:Effects.Shadow>
-                    <media:AttachedCardShadow
-                        BlurRadius="0"
-                        CornerRadius="0"
-                        Opacity="0.4" />
-                </ui:Effects.Shadow>
+                CornerRadius="8">
                 <Grid VerticalAlignment="Top">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="200" />
@@ -374,6 +267,7 @@
                                             Text="官方歌单" />
                                     </StackPanel>
                                     <ListView
+                                        x:Name="OfficialCards"
                                         Grid.Row="1"
                                         IsItemClickEnabled="True"
                                         ItemClick="CardList_ItemClick"
@@ -384,7 +278,7 @@
                                         ScrollViewer.HorizontalScrollMode="Enabled">
                                         <ListView.ItemsPanel>
                                             <ItemsPanelTemplate>
-                                                <VirtualizingStackPanel Orientation="Horizontal" />
+                                                <ItemsStackPanel Orientation="Horizontal" CacheLength="0.5" />
                                             </ItemsPanelTemplate>
                                         </ListView.ItemsPanel>
                                     </ListView>
@@ -409,6 +303,7 @@
                                             Text="推荐歌单" />
                                     </StackPanel>
                                     <ListView
+                                        x:Name="RecommendedCards"
                                         Grid.Row="1"
                                         IsItemClickEnabled="True"
                                         ItemClick="CardList_ItemClick"
@@ -419,7 +314,7 @@
                                         ScrollViewer.HorizontalScrollMode="Enabled">
                                         <ListView.ItemsPanel>
                                             <ItemsPanelTemplate>
-                                                <VirtualizingStackPanel Orientation="Horizontal" />
+                                                <ItemsStackPanel Orientation="Horizontal" CacheLength="0.5" />
                                             </ItemsPanelTemplate>
                                         </ListView.ItemsPanel>
                                     </ListView>
@@ -513,6 +408,7 @@
                                     Text="排行榜" />
                             </StackPanel>
                             <ListView
+                                x:Name="ToplistCards"
                                 Grid.Row="1"
                                 IsItemClickEnabled="True"
                                 ItemClick="CardList_ItemClick"
@@ -523,7 +419,7 @@
                                 ScrollViewer.HorizontalScrollMode="Enabled">
                                 <ListView.ItemsPanel>
                                     <ItemsPanelTemplate>
-                                        <VirtualizingStackPanel Orientation="Horizontal" />
+                                        <ItemsStackPanel Orientation="Horizontal" CacheLength="0.5" />
                                     </ItemsPanelTemplate>
                                 </ListView.ItemsPanel>
                             </ListView>

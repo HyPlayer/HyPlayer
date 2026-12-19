@@ -42,6 +42,9 @@ public sealed partial class Me : Page
     {
         base.OnNavigatedFrom(e);
         ViewModel.Cancel();
+        Bindings.StopTracking();
+        MySongListBox.ItemsSource = null;
+        LikedSongList.ItemsSource = null;
     }
 
     private void SonglistItem_Tapped(object sender, TappedRoutedEventArgs e)

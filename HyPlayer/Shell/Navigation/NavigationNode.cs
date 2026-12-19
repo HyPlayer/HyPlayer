@@ -7,10 +7,7 @@ namespace HyPlayer.Shell.Navigation;
 
 public sealed partial class NavigationNode : ObservableObject
 {
-    public NavigationNode()
-    {
-        ChildrenView = Children.ToNotifyCollectionChanged();
-    }
+    private NotifyCollectionChangedSynchronizedViewList<NavigationNode>? _childrenView;
 
     [ObservableProperty] public partial string Title { get; set; } = string.Empty;
 
@@ -28,5 +25,6 @@ public sealed partial class NavigationNode : ObservableObject
     [ObservableProperty] public partial bool IsVisible { get; set; } = true;
 
     public ObservableList<NavigationNode> Children { get; } = [];
-    public NotifyCollectionChangedSynchronizedViewList<NavigationNode> ChildrenView { get; }
+    public NotifyCollectionChangedSynchronizedViewList<NavigationNode> ChildrenView =>
+        _childrenView ??= Children.ToNotifyCollectionChanged();
 }

@@ -241,19 +241,35 @@ public sealed partial class MainPage : Page
         if (version != _surfaceTransitionVersion || _surfaceStore.IsExpanded ||
             !ReferenceEquals(ExpandedPlayer.Content, source)) return;
         ExpandedPlayer.Content = null;
+        if (source != null) _ = ReclaimDetachedCanvasAsync(version);
     }
 
-    private static Task WaitForRenderedFrameAsync()
+    private async Task ReclaimDetachedCanvasAsync(int version)
     {
-        var rendered = new TaskCompletionSource();
-        EventHandler<RenderedEventArgs>? handler = null;
-        handler = (_, _) =>
+        // Win2D wrappers can keep an entire D3D device alive while compact playback
+        // allocates too little managed memory to trigger a collection. Let Unloaded
+        // and the transition unwind first, and skip rapid reopen or a natural GC.
+        var collections = GC.CollectionCount(GC.MaxGeneration);
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        if (version != _surfaceTransitionVersion || _surfaceStore.IsExpanded ||
+            ExpandedPlayer.Content != null || GC.CollectionCount(GC.MaxGeneration) != collections) return;
+
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Default, blocking: false);
+    }
+
+    private static async Task WaitForRenderedFrameAsync()
+    {
+        var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnRendered(object sender, RenderedEventArgs args) => rendered.TrySetResult();
+        Windows.UI.Xaml.Media.CompositionTarget.Rendered += OnRendered;
+        try
         {
-            Windows.UI.Xaml.Media.CompositionTarget.Rendered -= handler;
-            rendered.TrySetResult();
-        };
-        Windows.UI.Xaml.Media.CompositionTarget.Rendered += handler;
-        return Task.WhenAny(rendered.Task, Task.Delay(TimeSpan.FromMilliseconds(250)));
+            await Task.WhenAny(rendered.Task, Task.Delay(TimeSpan.FromMilliseconds(250)));
+        }
+        finally
+        {
+            Windows.UI.Xaml.Media.CompositionTarget.Rendered -= OnRendered;
+        }
     }
 
     private Brush? GetCompactPlayBarBackground()

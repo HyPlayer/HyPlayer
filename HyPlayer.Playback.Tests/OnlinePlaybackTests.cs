@@ -54,8 +54,29 @@ public sealed class OnlinePlaybackTests
         songs.Select(song => song.ActualId).Should().Equal(queue.Select(song => song.ActualId));
     }
 
+    [Test]
+    public async Task Restore_skips_missing_tracks_and_reuses_songs_across_batches()
+    {
+        var queue = Enumerable.Range(1, 501)
+            .Select(i => new PlaybackItemIdentity("ncm", "sg", i.ToString())).ToList();
+        queue.Add(new PlaybackItemIdentity("ncm", "pr", "777", "1"));
+        queue.Add(new PlaybackItemIdentity("ncm", "sg", "500"));
+        queue.Add(new PlaybackItemIdentity("ncm", "sg", "1"));
+        var provider = new SongProvider { Missing = "sg500" };
+
+        var songs = await PlaybackMemoryService.LoadSnapshotSongsAsync(queue, provider);
+
+        provider.BatchSizes.Should().Equal(500, 1);
+        songs.Count.Should().Be(502);
+        songs[^3].ActualId.Should().Be("501");
+        songs[^2].ActualId.Should().Be("777");
+        NeteaseTrack.IdOf(songs[^2]).Should().Be("1");
+        songs[^1].Should().BeSameAs(songs[0]);
+    }
+
     private sealed class SongProvider : IProvidableItemRangeProvidable
     {
+        public string? Missing { get; init; }
         public List<string> Requested { get; } = [];
         public List<int> BatchSizes { get; } = [];
         public string Id => "ncm";
@@ -67,7 +88,7 @@ public sealed class OnlinePlaybackTests
         {
             BatchSizes.Add(inProviderIds.Count);
             Requested.AddRange(inProviderIds);
-            return Task.FromResult(inProviderIds.AsEnumerable().Reverse()
+            return Task.FromResult(inProviderIds.Where(id => id != Missing).Reverse()
                 .Select(id => (ProvidableItemBase)new NeteaseSong { ActualId = id[2..], Artists = [] }).ToList());
         }
     }

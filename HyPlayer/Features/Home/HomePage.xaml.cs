@@ -1,7 +1,6 @@
 using System;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
-using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Navigation;
 using AsyncAwaitBestPractices;
 using CommunityToolkit.Mvvm.DependencyInjection;
@@ -61,6 +60,11 @@ public sealed partial class HomePage : Page
     {
         base.OnNavigatedFrom(e);
         ViewModel.Cancel();
+        Bindings.StopTracking();
+        OfficialCards.ItemsSource = null;
+        RecommendedCards.ItemsSource = null;
+        ToplistCards.ItemsSource = null;
+        RecommendedSongsFlipView.ItemsSource = null;
     }
 
     private async void MenuFlyoutItem_Click(object sender, RoutedEventArgs e)
@@ -108,14 +112,6 @@ public sealed partial class HomePage : Page
     private void CardList_ItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is HomeContainerCardViewModel playlist)
-            _navigation.Navigate(typeof(SongListDetail), playlist.Container);
-    }
-
-    private void Card_Tapped(object sender, TappedRoutedEventArgs e)
-    {
-        var button = sender?.As<ListViewItem>();
-        if (button == null) return;
-        if (button.Tag is HomeContainerCardViewModel playlist)
             _navigation.Navigate(typeof(SongListDetail), playlist.Container);
     }
 }

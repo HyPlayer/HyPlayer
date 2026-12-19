@@ -98,8 +98,6 @@ public sealed partial class App : Windows.UI.Xaml.Application
 
     private static async Task InitializeThings()
     {
-        AppDepository.Resolve<IBackgroundTaskRunner>().Forget(
-            Task.Run(() => HyPlayer.Features.Settings.Settings.SystemFonts.Value), "enumerate system fonts");
         try
         {
             await AppDepository.Resolve<ILyricRenderSettingsService>().InitializeAsync();

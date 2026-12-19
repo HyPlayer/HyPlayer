@@ -40,6 +40,7 @@ using Frame = Windows.UI.Xaml.Controls.Frame;
 using IconElement = Windows.UI.Xaml.Controls.IconElement;
 using NavigationView = Microsoft.UI.Xaml.Controls.NavigationView;
 using NavigationViewItem = Microsoft.UI.Xaml.Controls.NavigationViewItem;
+using NavigationViewItemExpandingEventArgs = Microsoft.UI.Xaml.Controls.NavigationViewItemExpandingEventArgs;
 using NavigationViewItemHeader = Microsoft.UI.Xaml.Controls.NavigationViewItemHeader;
 using NavigationViewItemInvokedEventArgs = Microsoft.UI.Xaml.Controls.NavigationViewItemInvokedEventArgs;
 using NavigationViewItemSeparator = Microsoft.UI.Xaml.Controls.NavigationViewItemSeparator;
@@ -94,6 +95,7 @@ public sealed partial class AppNavigator : IAppNavigator
 
         shellViewModel.MenuItemsView.CollectionChanged += MenuItems_CollectionChanged;
         navigationView.ItemInvoked += NavigationView_ItemInvoked;
+        navigationView.Expanding += NavigationView_Expanding;
         RenderNavigationView();
     }
 
@@ -219,6 +221,7 @@ public sealed partial class AppNavigator : IAppNavigator
         if (_navigationView is not null)
         {
             _navigationView.ItemInvoked -= NavigationView_ItemInvoked;
+            _navigationView.Expanding -= NavigationView_Expanding;
             ClearNavigationObjects(_navigationView.MenuItems);
             _navigationView.SelectedItem = null;
             RemoveAllNavigationObjects(_navigationView.MenuItems);
@@ -383,7 +386,10 @@ public sealed partial class AppNavigator : IAppNavigator
         {
             var item = new NavigationViewItem { Tag = node };
             UpdateNavigationViewItem(item, node);
-            AddNavigationNodes(item.MenuItems, node.Children);
+            if (node.IsExpanded)
+                AddNavigationNodes(item.MenuItems, node.Children);
+            else
+                item.HasUnrealizedChildren = node.Children.Count > 0;
             item.IsExpanded = node.IsExpanded;
             navigationObject = item;
         }
@@ -412,7 +418,24 @@ public sealed partial class AppNavigator : IAppNavigator
         if (!_navigationObjects.TryGetValue(node, out var navigationObject)) return;
         if (navigationObject is not NavigationViewItem item) return;
 
+        if (!item.IsExpanded && item.MenuItems.Count == 0)
+        {
+            item.HasUnrealizedChildren = node.Children.Count > 0;
+            return;
+        }
         ApplyCollectionChanges(item.MenuItems, node.Children, e);
+    }
+
+    private void NavigationView_Expanding(NavigationView sender, NavigationViewItemExpandingEventArgs args)
+    {
+        if (args.ExpandingItemContainer is NavigationViewItem item) RealizeChildren(item);
+    }
+
+    private void RealizeChildren(NavigationViewItem item)
+    {
+        if (!item.HasUnrealizedChildren || item.Tag is not NavigationNode node) return;
+        AddNavigationNodes(item.MenuItems, node.Children);
+        item.HasUnrealizedChildren = false;
     }
 
     private static void UpdateNavigationViewItem(NavigationViewItem item, NavigationNode node)
@@ -447,7 +470,7 @@ public sealed partial class AppNavigator : IAppNavigator
         };
     }
 
-    private static NavigationViewItem? FindNavigationViewItem(IList<object> items, NavigationNode? targetNode)
+    private NavigationViewItem? FindNavigationViewItem(IList<object> items, NavigationNode? targetNode)
     {
         if (targetNode is null) return null;
 
@@ -458,12 +481,27 @@ public sealed partial class AppNavigator : IAppNavigator
             if (ReferenceEquals(navigationItem.Tag, targetNode))
                 return navigationItem;
 
+            // A playlist can also be opened from a card before its group is expanded.
+            if (navigationItem.HasUnrealizedChildren && navigationItem.Tag is NavigationNode parent)
+            {
+                if (!ContainsNode(parent, targetNode)) continue;
+                RealizeChildren(navigationItem);
+            }
+
             var childItem = FindNavigationViewItem(navigationItem.MenuItems, targetNode);
             if (childItem is not null)
                 return childItem;
         }
 
         return null;
+    }
+
+    private static bool ContainsNode(NavigationNode parent, NavigationNode target)
+    {
+        foreach (var child in parent.Children)
+            if (ReferenceEquals(child, target) || ContainsNode(child, target))
+                return true;
+        return false;
     }
 
     private static void ClearNavigationObjects(IList<object> items)

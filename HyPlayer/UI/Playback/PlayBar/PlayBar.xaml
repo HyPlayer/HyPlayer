@@ -724,7 +724,7 @@
                                 <frieren:ImageEx
                                     x:Name="AlbumImage"
                                     IsCacheEnabled="True"
-                                    PlaceholderSource="ms-appx:///Assets/icon.png"
+                                    PlaceholderSource="ms-appx:///Assets/Square44x44Logo.png"
                                     PlaceholderStretch="Uniform"
                                     Source="{x:Bind _state.CoverUri, Mode=OneWay}"
                                     Stretch="UniformToFill" />

@@ -189,7 +189,7 @@ public partial class HomeViewModel : ObservableObject
         if (coverUri is null) return string.Empty;
         var url = coverUri.ToString();
         return url.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !url.Contains('?')
-            ? url + "?param=" + StaticSource.PicSizeHomeCardCover
+            ? url + "?param=" + StaticSource.PicSizePlaylistItemCover
             : url;
     }
 

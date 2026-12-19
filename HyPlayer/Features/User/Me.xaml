@@ -6,7 +6,6 @@
     xmlns:controls="using:CommunityToolkit.WinUI.Controls"
     xmlns:core="using:Microsoft.Xaml.Interactivity"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:frieren="using:Microsoft.Toolkit.Uwp.UI.Controls"
     xmlns:hyplayer="using:HyPlayer.Platform.Xaml"
     xmlns:interactivity="using:Microsoft.Xaml.Interactivity"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -30,7 +29,10 @@
                         TintLuminosityOpacity="0.5"
                         TintOpacity="0.5" />
                     <DataTemplate x:Key="ListItemTemplate" x:DataType="classes:SimpleListItem">
-                        <ListViewItem CornerRadius="0" Style="{StaticResource ListViewItemStyle}">
+                        <ListViewItem
+                            Padding="12,0"
+                            HorizontalContentAlignment="Stretch"
+                            CornerRadius="0">
                             <Grid Margin="0,5" HorizontalAlignment="Stretch">
                                 <Grid
                                     Grid.Column="0"
@@ -38,18 +40,17 @@
                                     Tag="{x:Bind Route}"
                                     Tapped="SonglistItem_Tapped">
                                     <StackPanel Orientation="Horizontal">
-                                        <frieren:ImageEx
-                                            x:Name="ImageRect"
+                                        <Border
                                             Width="70"
                                             Height="70"
                                             Margin="8,0,0,0"
-                                            CornerRadius="8"
-                                            IsCacheEnabled="False"
-                                            Stretch="UniformToFill">
-                                            <frieren:ImageEx.Source>
-                                                <BitmapImage UriSource="{x:Bind CoverUri, Mode=OneTime}" />
-                                            </frieren:ImageEx.Source>
-                                        </frieren:ImageEx>
+                                            CornerRadius="8">
+                                            <Image Stretch="UniformToFill">
+                                                <Image.Source>
+                                                    <BitmapImage UriSource="{x:Bind CoverUri}" />
+                                                </Image.Source>
+                                            </Image>
+                                        </Border>
                                         <Grid Padding="7,0,0,0">
                                             <Grid.RowDefinitions>
                                                 <RowDefinition />
@@ -139,7 +140,10 @@
                         <Border.Background>
                             <ImageBrush Stretch="UniformToFill">
                                 <ImageBrush.ImageSource>
-                                    <BitmapImage UriSource="{x:Bind ViewModel.User.AvatarUrl, Mode=OneWay}" />
+                                    <BitmapImage
+                                        x:Name="ProfileAvatar"
+                                        DecodePixelWidth="320"
+                                        UriSource="{x:Bind ViewModel.User.AvatarUrl, Mode=OneWay}" />
                                 </ImageBrush.ImageSource>
                             </ImageBrush>
                         </Border.Background>
@@ -156,7 +160,7 @@
                             Height="120"
                             Margin="20"
                             controls:DockPanel.Dock="Left"
-                            ProfilePicture="{x:Bind ViewModel.User.AvatarUrl, Mode=OneWay}">
+                            ProfilePicture="{x:Bind ProfileAvatar}">
                             <ui:Effects.Shadow>
                                 <media:AttachedCardShadow
                                     CornerRadius="60"
@@ -222,6 +226,7 @@
 
                         </StackPanel>
                         <muxc:ItemsRepeater
+                            VerticalCacheLength="0.25"
                             x:Name="MySongListBox"
                             Margin="0,60,0,0"
                             ItemTemplate="{StaticResource ListItemTemplate}"
@@ -258,6 +263,7 @@
                                 Text="收藏歌单" />
                         </StackPanel>
                         <muxc:ItemsRepeater
+                            VerticalCacheLength="0.25"
                             x:Name="LikedSongList"
                             Margin="0,60,10,0"
                             HorizontalAlignment="Stretch"

@@ -38,6 +38,8 @@ public class AuthService : IAuthService
     private readonly PlaybackStateService _state;
     private readonly IBackgroundTaskRunner _taskRunner;
     private readonly IUserLibraryStateService _userLibraryState;
+    private PersonBase? _pendingLoginProfile;
+    private long _profileLoadedAt;
 
     public AuthService(
         PlaybackStateService state,
@@ -75,6 +77,13 @@ public class AuthService : IAuthService
 
     /// <inheritdoc />
     public PersonBase? CurrentUser { get; set; }
+
+    public PersonBase? TakeLoginProfile()
+    {
+        var profile = Interlocked.Exchange(ref _pendingLoginProfile, null);
+        return IsLoggedIn && ReferenceEquals(profile, CurrentUser) &&
+               Environment.TickCount64 - _profileLoadedAt <= 30_000 ? profile : null;
+    }
 
     /// <inheritdoc />
     public List<string> LikedSongs { get; } = [];
@@ -202,6 +211,9 @@ public class AuthService : IAuthService
                 Description = string.Empty
             };
 
+        // A session-only fallback lacks profile details. Let the page retry that lookup.
+        _profileLoadedAt = Environment.TickCount64;
+        _pendingLoginProfile = providerUser;
         IsLoggedIn = true;
 
         _taskRunner.Forget(LoadMyLikelistAsync(), "load liked songs after login");
@@ -215,6 +227,7 @@ public class AuthService : IAuthService
     public async Task<AuthResult> LogoutAsync()
     {
         IsLoggedIn = false;
+        _pendingLoginProfile = null;
         CurrentUser = null;
         LikedSongs.Clear();
         _userLibraryState.Clear();

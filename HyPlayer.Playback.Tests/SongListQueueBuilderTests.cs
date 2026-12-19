@@ -18,6 +18,29 @@ namespace HyPlayer.Playback.Tests;
 public sealed class SongListQueueBuilderTests
 {
     [Test]
+    public async Task Suspension_before_restore_does_not_replace_a_saved_queue_with_an_empty_one()
+    {
+        var core = new FakePlayCore([], -1);
+        var state = new PlaybackStateService();
+        using var memory = new PlaybackMemoryService(core, state, new FakePlaybackControl(core, state),
+            null!, new FakeNotificationService());
+        if (await memory.CaptureStateAsync() is not null)
+            throw new InvalidOperationException("An uninitialized queue must not be persisted.");
+
+        var songs = Enumerable.Range(1, 30).Select(i => new FakeSong(i.ToString())).ToArray();
+        await core.ReplaceQueueAsync(songs, 6, default);
+        state.Position = TimeSpan.FromMilliseconds(251560);
+        var snapshot = await memory.CaptureStateAsync();
+        if (snapshot is not { CurrentIndex: 6, PositionMilliseconds: 251560 } ||
+            !snapshot.Queue.Select(s => s.ActualId).SequenceEqual(songs.Select(s => s.ActualId)))
+            throw new InvalidOperationException("Queue, index or position changed.");
+
+        core.ClearQueue();
+        if (await memory.CaptureStateAsync() is not { Queue.Count: 0, CurrentIndex: -1 })
+            throw new InvalidOperationException("Clearing a previously loaded queue must still be saved.");
+    }
+
+    [Test]
     public async Task Queue_read_failure_is_not_reported_as_a_successful_empty_snapshot()
     {
         var playCore = new FakePlayCore([], -1)
