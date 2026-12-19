@@ -124,6 +124,9 @@ public sealed partial class SongListDetail : Page
     private void SongListDetail_Unloaded(object sender, RoutedEventArgs e)
     {
         DetachDataRequested();
+        TextBoxAuthor.Command = null;
+        ButtonLike.Command = null;
+        ButtonIntel.Command = null;
         ViewModel.Dispose();
         Unloaded -= SongListDetail_Unloaded;
     }

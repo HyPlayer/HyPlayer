@@ -16,6 +16,7 @@ using HyPlayer.Domain.Settings;
 using HyPlayer.Features.Netease.Legacy;
 using HyPlayer.Features.User;
 using HyPlayer.Platform.Storage.Cache;
+using HyPlayer.NeteaseProvider.Models;
 using HyPlayer.PlayCore.Abstraction.Interfaces.ProvidableItem;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
 using HyPlayer.PlayCore.Abstraction.Models;
@@ -102,7 +103,11 @@ public partial class SongListViewModel : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        PageLoad.Cancel();
         CancelAlbumImageLoad();
+        _playlistContainer = null;
+        _deferredContainer = null;
+        PlayList = null;
     }
 
     public Task LoadPageData(ContainerBase playlist)
@@ -143,7 +148,9 @@ public partial class SongListViewModel : ObservableObject, IDisposable
         if (loadPlaylist && (playlistChanged || PlayList?.ActualId != playlistId ||
                              _playlistContainer?.ActualId != playlistId))
         {
-            _playlistContainer = await LoadProviderPlaylistAsync(playlistId, cancellationToken);
+            var loaded = await LoadProviderPlaylistAsync(playlistId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            _playlistContainer = loaded;
             if (_playlistContainer is null)
                 return;
 
@@ -152,17 +159,18 @@ public partial class SongListViewModel : ObservableObject, IDisposable
         }
 
         await LoadPlayListItems();
+        cancellationToken.ThrowIfCancellationRequested();
         DescriptionBoxContent = PlayList is IHasDescription descriptionProvider
             ? descriptionProvider.Description ?? string.Empty
             : string.Empty;
         await LoadCreatorAsync(PlayList);
+        cancellationToken.ThrowIfCancellationRequested();
         Subscribed = PlayList is IHasLibraryState { IsInCurrentUserLibrary: true };
         IsMySongList = PlayList is IHasLibraryState { IsOwnedByCurrentUser: true };
         GreedyLoad = _apiSettings.GreedilyLoadPlayContainerItems;
-        if (_uiSettings.NoImage)
-            CoverUri = null;
-        else
-            CoverUri = await GetCoverUriAsync(PlayList);
+        var cover = _uiSettings.NoImage ? null : await GetCoverUriAsync(PlayList);
+        cancellationToken.ThrowIfCancellationRequested();
+        CoverUri = cover;
         StartAlbumImageLoad();
         UpdateTime = string.Empty;
         _loadedDailyRecommend = IsDailyRecommend;
@@ -249,13 +257,14 @@ public partial class SongListViewModel : ObservableObject, IDisposable
 
     public async Task<bool> ReloadFromProviderAsync()
     {
+        if (_disposed || PlayList is null) return false;
         var playlistId = PlayList.ActualId;
         await SimpleCacher.ResetCacheAsync(CacheType.PlaylistTracks, playlistId);
         await SimpleCacher.ResetCacheAsync(CacheType.PlaylistTracksDetail, playlistId, true);
         await SimpleCacher.ResetCacheAsync(CacheType.PlaylistDetail, playlistId);
 
         var playlist = await LoadProviderPlaylistAsync(playlistId);
-        if (playlist is null)
+        if (_disposed || playlist is null)
             return false;
 
         _playlistContainer = playlist;
@@ -336,7 +345,7 @@ public partial class SongListViewModel : ObservableObject, IDisposable
         if (container is not IHasCover coverProvider)
             return null;
 
-        var cover = await coverProvider.GetCoverAsync();
+        var cover = await coverProvider.GetCoverAsync(new NeteaseImageResourceQualityTag(300, 300));
         return cover is IResourceResultOf<Uri?> uriResult ? await uriResult.GetResourceAsync() : null;
     }
 }

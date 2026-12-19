@@ -42,6 +42,9 @@ public partial class NavigationShellViewModel : ObservableObject
     private readonly NavigationNode _podcastStatusNode;
     private readonly FontIcon _statusLoadingIcon = new() { Glyph = "\uE895" };
     private readonly FontIcon _statusRetryIcon = new() { Glyph = "\uE72C" };
+    // AppNavigator clones these templates when it realizes a visible menu item.
+    private readonly FontIcon _playlistIcon = new() { Glyph = "\uE142" };
+    private readonly FontIcon _podcastIcon = new() { Glyph = "\uE720" };
     private readonly NavigationNode _podcastSubscribedNode;
 
     private readonly List<NavigationNode> _providerLibraryNodes = [];
@@ -411,7 +414,7 @@ public partial class NavigationShellViewModel : ObservableObject
         if (uri is null)
             return null;
 
-        return new BitmapImage(uri);
+        return new BitmapImage { DecodePixelWidth = 96, UriSource = uri };
     }
 
     private static string GetUserInitials(string? name)
@@ -426,7 +429,7 @@ public partial class NavigationShellViewModel : ObservableObject
         if (LibraryLoad.IsLoading && _loadPlaylistsTask is not null && !_loadPlaylistsTask.IsCompleted)
             return _loadPlaylistsTask;
 
-        if (_auth.CurrentUser is null)
+        if (_auth.CurrentUser?.ActualId is not { } ownerId)
             return Task.CompletedTask;
 
         _loadPlaylistsTask = LibraryLoad.RunAsync(
@@ -434,8 +437,9 @@ public partial class NavigationShellViewModel : ObservableObject
                 _userLibraryNavigationProvider.GetCurrentUserLibraryNavigationGroupsAsync(cancellationToken),
             groups =>
             {
+                if (_auth.CurrentUser?.ActualId != ownerId) return;
                 ClearProviderLibraryNodes();
-                _userLibraryState.UpdateFromNavigationGroups(groups);
+                _userLibraryState.UpdateFromNavigationGroups(groups, ownerId);
                 RenderProviderLibraryGroups(groups);
                 RefreshLayout();
             },
@@ -474,7 +478,7 @@ public partial class NavigationShellViewModel : ObservableObject
             {
                 Title = channel.Name,
                 Route = new AppRoute.Radio(channel.ActualId!),
-                Icon = new FontIcon { Glyph = "\uE720" }
+                Icon = _podcastIcon
             }));
         group.IsVisible = group.Children.Count > 0;
         RefreshLayout();
@@ -557,7 +561,7 @@ public partial class NavigationShellViewModel : ObservableObject
             Key = key,
             Title = isLikedSongs ? "我喜欢的音乐" : item.Name,
             Route = route,
-            Icon = new FontIcon { Glyph = isLikedSongs ? "\uE006" : "\uE142" }
+            Icon = isLikedSongs ? new FontIcon { Glyph = "\uE006" } : _playlistIcon
         };
     }
 

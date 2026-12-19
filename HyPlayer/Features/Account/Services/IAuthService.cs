@@ -18,6 +18,9 @@ public interface IAuthService
     /// <summary>当前登录用户</summary>
     PersonBase? CurrentUser { get; set; }
 
+    /// <summary>首次打开本人的个人页时，取用刚登录时已加载的完整资料。</summary>
+    PersonBase? TakeLoginProfile();
+
     /// <summary>喜欢的歌曲 ID 列表</summary>
     List<string> LikedSongs { get; }
 

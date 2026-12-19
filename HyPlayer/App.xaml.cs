@@ -125,8 +125,6 @@ public sealed partial class App : Windows.UI.Xaml.Application
     {
         AppDepository.Resolve<IBackgroundTaskRunner>().Forget(
             AppDepository.Resolve<IDynamicCoverService>().ClearCacheAsync(), "clear dynamic cover cache");
-        AppDepository.Resolve<IBackgroundTaskRunner>().Forget(
-            Task.Run(() => HyPlayer.Features.Settings.Settings.SystemFonts.Value), "enumerate system fonts");
         try
         {
             await SimpleCacher.InitializeAsync();

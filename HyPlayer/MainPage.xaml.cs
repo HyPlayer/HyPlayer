@@ -395,17 +395,19 @@ public sealed partial class MainPage : Page
         _memoryGovernor.OnExpandedPlayerVisibilityChanged(false);
     }
 
-    private static Task WaitForRenderedFrameAsync()
+    private static async Task WaitForRenderedFrameAsync()
     {
-        var rendered = new TaskCompletionSource();
-        EventHandler<RenderedEventArgs>? handler = null;
-        handler = (_, _) =>
+        var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnRendered(object sender, RenderedEventArgs args) => rendered.TrySetResult();
+        Windows.UI.Xaml.Media.CompositionTarget.Rendered += OnRendered;
+        try
         {
-            Windows.UI.Xaml.Media.CompositionTarget.Rendered -= handler;
-            rendered.TrySetResult();
-        };
-        Windows.UI.Xaml.Media.CompositionTarget.Rendered += handler;
-        return Task.WhenAny(rendered.Task, Task.Delay(TimeSpan.FromMilliseconds(250)));
+            await Task.WhenAny(rendered.Task, Task.Delay(TimeSpan.FromMilliseconds(250)));
+        }
+        finally
+        {
+            Windows.UI.Xaml.Media.CompositionTarget.Rendered -= OnRendered;
+        }
     }
 
     private Brush? GetCompactPlayBarBackground()

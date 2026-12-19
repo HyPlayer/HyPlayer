@@ -50,6 +50,8 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
     private string? _qualityRequest;
     private string? _qualityTag;
     private bool _restoring;
+    // Suspension before the first successful restore must not erase the saved queue.
+    private bool _restorePending = true;
     private CancellationTokenSource? _saveDebounceCts;
 
     public PlaybackMemoryService(
@@ -135,6 +137,7 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
     public async Task ClearAsync()
     {
         _saveDebounceCts?.Cancel();
+        _restorePending = false;
 
         await _ioLock.WaitAsync().ConfigureAwait(false);
         try
@@ -159,6 +162,7 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
         var queue = await _playCore.GetPlaylistAsync().ConfigureAwait(false);
         if (queue.Count == 0)
             return;
+        _restorePending = false;
 
         if (!string.IsNullOrWhiteSpace(memory.PlaySourceId))
             _playCore.PlaySourceId = memory.PlaySourceId;
@@ -224,32 +228,47 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
     private async Task RestoreQueueFromSnapshotAsync(IReadOnlyList<PlaybackItemIdentity> queue)
     {
         await _control.ClearQueueAsync().ConfigureAwait(false);
-        var songs = await LoadSnapshotSongsAsync(queue).ConfigureAwait(false);
+        var songs = await LoadSnapshotSongsAsync(queue, _itemRangeProvider, _localFileImport).ConfigureAwait(false);
         if (songs.Count > 0)
             await _playCore.InsertSongRangeAsync(songs).ConfigureAwait(false);
     }
 
-    private async Task<List<SingleSongBase>> LoadSnapshotSongsAsync(IReadOnlyList<PlaybackItemIdentity> identities)
+    internal static async Task<List<SingleSongBase>> LoadSnapshotSongsAsync(
+        IReadOnlyList<PlaybackItemIdentity> identities,
+        IProvidableItemRangeProvidable itemRangeProvider,
+        ILocalFileImportService localFileImport)
     {
-        var remoteIds = new List<string>();
-
+        const int batchSize = 500;
+        var remoteSongs = new Dictionary<(string Provider, string Type, string Id), SingleSongBase?>();
+        var batch = new List<string>(Math.Min(batchSize, identities.Count));
         foreach (var identity in identities)
-            if (identity.ProviderId != LocalPlaybackProvider.ProviderIdValue
-                && !string.IsNullOrWhiteSpace(identity.TypeId)
-                && !string.IsNullOrWhiteSpace(identity.ActualId))
-                remoteIds.Add(identity.TypeId + identity.ActualId);
-
-        var remoteSongsByKey = new Dictionary<string, SingleSongBase>(StringComparer.Ordinal);
-        if (remoteIds.Count > 0)
         {
-            var items = await _itemRangeProvider.GetProvidableItemsRangeAsync(remoteIds).ConfigureAwait(false);
-            remoteSongsByKey = items
-                .OfType<SingleSongBase>()
-                .GroupBy(song => CreateKey(song.ProviderId, song.TypeId, song.ActualId))
-                .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+            if (identity.ProviderId == LocalPlaybackProvider.ProviderIdValue ||
+                string.IsNullOrWhiteSpace(identity.TypeId) || string.IsNullOrWhiteSpace(identity.ActualId))
+                continue;
+
+            if (!remoteSongs.TryAdd((identity.ProviderId, identity.TypeId, identity.ActualId), null)) continue;
+            batch.Add(identity.TypeId + identity.ActualId);
+            if (batch.Count < batchSize) continue;
+            await LoadBatchAsync(batch).ConfigureAwait(false);
+            batch = new List<string>(Math.Min(batchSize, identities.Count - remoteSongs.Count));
+        }
+        if (batch.Count > 0) await LoadBatchAsync(batch).ConfigureAwait(false);
+
+        async Task LoadBatchAsync(List<string> ids)
+        {
+            var items = await itemRangeProvider.GetProvidableItemsRangeAsync(ids).ConfigureAwait(false);
+            foreach (var item in items)
+            {
+                if (item is not SingleSongBase song) continue;
+                var key = (song.ProviderId, song.TypeId, song.ActualId);
+                if (remoteSongs.TryGetValue(key, out var existing) && existing is null)
+                    remoteSongs[key] = song;
+            }
         }
 
-        var result = new List<SingleSongBase>();
+        // Resolve local files in place and preserve the snapshot order and duplicates.
+        var result = new List<SingleSongBase>(identities.Count);
         foreach (var identity in identities)
         {
             if (identity.ProviderId == LocalPlaybackProvider.ProviderIdValue)
@@ -259,7 +278,7 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
                     try
                     {
                         var file = await StorageFile.GetFileFromPathAsync(path);
-                        var song = await _localFileImport.LoadStorageFileAsync(file).ConfigureAwait(false);
+                        var song = await localFileImport.LoadStorageFileAsync(file).ConfigureAwait(false);
                         result.Add(song);
                     }
                     catch
@@ -270,8 +289,8 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
                 continue;
             }
 
-            var key = CreateKey(identity.ProviderId, identity.TypeId, identity.ActualId);
-            if (remoteSongsByKey.TryGetValue(key, out var remoteSong))
+            var key = (identity.ProviderId, identity.TypeId, identity.ActualId);
+            if (remoteSongs.TryGetValue(key, out var remoteSong) && remoteSong is not null)
                 result.Add(remoteSong);
         }
 
@@ -280,19 +299,28 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
 
     private async Task WriteCurrentStateAsync()
     {
+        var state = await CaptureStateAsync().ConfigureAwait(false);
+        if (state is null) return;
+        if (state.Queue.Count == 0)
+            await ClearAsync().ConfigureAwait(false);
+        else
+            await WriteStateAsync(state).ConfigureAwait(false);
+    }
+
+    internal async Task<PlaybackMemoryState?> CaptureStateAsync()
+    {
         var queue = await _playCore.GetPlaylistAsync().ConfigureAwait(false);
         if (queue.Count == 0)
-        {
-            await ClearAsync().ConfigureAwait(false);
-            return;
-        }
+            return _restorePending ? null : new PlaybackMemoryState(
+                StateVersion, null, null, null, [], null, -1, 0, null, DateTimeOffset.UtcNow);
 
+        _restorePending = false;
         var currentItem = _state.NowPlayingProviderItem ?? _playCore.CurrentSong;
         var currentIndex = _state.NowPlayingIndex >= 0
             ? _state.NowPlayingIndex
             : await _playCore.GetCurrentIndexAsync().ConfigureAwait(false);
         var rememberQuality = RefreshRememberedQuality(currentItem);
-        var state = new PlaybackMemoryState(
+        return new PlaybackMemoryState(
             StateVersion,
             string.IsNullOrWhiteSpace(_playCore.PlaySourceId) ? null : _playCore.PlaySourceId,
             TryParseSource(_playCore.PlaySourceId, out var kind, out var sourceId) ? kind.ToString() : null,
@@ -305,8 +333,6 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
             DateTimeOffset.UtcNow,
             rememberQuality ? _qualityTag : null,
             rememberQuality ? _qualityRequest : null);
-
-        await WriteStateAsync(state).ConfigureAwait(false);
     }
 
     private bool RefreshRememberedQuality(SingleSongBase? currentItem)
@@ -495,11 +521,6 @@ public sealed partial class PlaybackMemoryService : IPlaybackMemoryService, IDis
         return string.Equals(song.ProviderId, identity.ProviderId, StringComparison.Ordinal)
                && string.Equals(song.TypeId, identity.TypeId, StringComparison.Ordinal)
                && string.Equals(song.ActualId, identity.ActualId, StringComparison.Ordinal);
-    }
-
-    private static string CreateKey(string? providerId, string? typeId, string? actualId)
-    {
-        return $"{providerId ?? string.Empty}\u001f{typeId ?? string.Empty}\u001f{actualId ?? string.Empty}";
     }
 
     private static TimeSpan GetRestorePosition(long positionMilliseconds, long durationMilliseconds)

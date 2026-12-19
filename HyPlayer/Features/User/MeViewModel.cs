@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using HyPlayer.Application.Loading;
+using HyPlayer.Application.State;
 using HyPlayer.Domain.Music;
 using HyPlayer.Domain.Navigation;
 using HyPlayer.Domain.Settings;
@@ -21,6 +22,7 @@ namespace HyPlayer.Features.User;
 public partial class MeViewModel : ObservableObject
 {
     private readonly IAuthService _auth;
+    private readonly IUserLibraryStateService _library;
     private readonly IProvidableItemProvidable _itemProvider;
     private readonly IProviderKnownTypeIds _knownTypeIds;
     private readonly UISettings _settings;
@@ -30,8 +32,9 @@ public partial class MeViewModel : ObservableObject
     private Task<LoadedUser?>? _userTask;
 
     public MeViewModel(IProvidableItemProvidable itemProvider, IProviderKnownTypeIds knownTypeIds, UISettings settings,
-        IAuthService auth, ILoadEnvironment loadEnvironment)
+        IAuthService auth, ILoadEnvironment loadEnvironment, IUserLibraryStateService library)
     {
+        _library = library;
         _itemProvider = itemProvider;
         _knownTypeIds = knownTypeIds;
         _settings = settings;
@@ -119,7 +122,9 @@ public partial class MeViewModel : ObservableObject
         if (string.IsNullOrEmpty(userId))
             return null;
 
-        var item = await SimpleCacher.GetOrCreateCacheOrThrowAsync(CacheType.UserDetail, userId,
+        cancellationToken.ThrowIfCancellationRequested();
+        var profile = _requestedUserId is null ? _auth.TakeLoginProfile() : null;
+        var item = profile ?? await SimpleCacher.GetOrCreateCacheOrThrowAsync(CacheType.UserDetail, userId,
             () => LoadRequestProbe.GuardAsync(
                 () => _itemProvider.GetProvidableItemByIdAsync(_knownTypeIds.UserTypeId + userId, cancellationToken),
                 static found => found is null),
@@ -147,24 +152,14 @@ public partial class MeViewModel : ObservableObject
         if (await GetUserAsync(cancellationToken) is not { User: var user })
             return new UserPlaylists([], []);
 
-        var val = await SimpleCacher.GetOrCreateCacheOrThrowAsync(CacheType.UserPlaylist, user.ActualId,
-            () => LoadRequestProbe.GuardAsync(
-                () => user.GetSubContainerAsync(cancellationToken),
-                static containers => containers is not { Count: > 0 }),
-            cancellationToken: cancellationToken);
-
         var subListIdx = 0;
         var likedList = new List<SimpleListItem>();
         var myList = new List<SimpleListItem>();
-        var playlists = new List<ContainerBase>();
-        foreach (var container in val?.OfType<ContainerBase>() ?? [])
-        {
-            if (container.TypeId != _knownTypeIds.PlaylistTypeId)
-                continue;
-
-            var items = await LoadPlaylistContainerItemsAsync(container, cancellationToken);
-            playlists.AddRange(items.OfType<ContainerBase>());
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var recent = _requestedUserId is null && user.ActualId == _auth.CurrentUser?.ActualId
+            ? _library.TakeRecentPlaylists(user.ActualId)
+            : null;
+        var playlists = recent ?? await FetchPlaylistsAsync(user, cancellationToken);
 
         foreach (var valuePlaylist in playlists)
         {
@@ -200,6 +195,23 @@ public partial class MeViewModel : ObservableObject
         }
 
         return new UserPlaylists(myList, likedList);
+    }
+
+    private async Task<List<ContainerBase>> FetchPlaylistsAsync(PersonBase user, CancellationToken cancellationToken)
+    {
+        var containers = await SimpleCacher.GetOrCreateCacheOrThrowAsync(CacheType.UserPlaylist, user.ActualId,
+            () => LoadRequestProbe.GuardAsync(
+                () => user.GetSubContainerAsync(cancellationToken),
+                static containers => containers is not { Count: > 0 }),
+            cancellationToken: cancellationToken);
+        var playlists = new List<ContainerBase>();
+        foreach (var container in containers?.OfType<ContainerBase>() ?? [])
+        {
+            if (container.TypeId != _knownTypeIds.PlaylistTypeId) continue;
+            var items = await LoadPlaylistContainerItemsAsync(container, cancellationToken);
+            playlists.AddRange(items.OfType<ContainerBase>());
+        }
+        return playlists;
     }
 
     private static async Task<List<ProvidableItemBase>> LoadPlaylistContainerItemsAsync(ContainerBase container,

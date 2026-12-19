@@ -38,6 +38,11 @@
             <interactivity:Interaction.Behaviors>
                 <behaviors:QuickReturnHeaderBehavior />
             </interactivity:Interaction.Behaviors>
+            <ListView.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <ItemsStackPanel CacheLength="0.5" />
+                </ItemsPanelTemplate>
+            </ListView.ItemsPanel>
             <ListView.Resources>
                 <Style BasedOn="{StaticResource ListViewItemStyle}" TargetType="ListViewItem">
                     <Setter Property="CornerRadius" Value="0" />
@@ -306,19 +311,17 @@
                                         Glyph="&#xF5B0;"
                                         Visibility="{x:Bind CurrentVisible, Mode=OneWay}" />
                                 </Grid>
-                                <frieren:ImageEx
-                                    x:Name="ImageRect"
+                                <Border
                                     Width="50"
                                     Height="50"
                                     Margin="4,0,12,0"
-                                    CornerRadius="9"
-                                    IsCacheEnabled="False"
-                                    IsEnabled="{x:Bind IsAvailable}"
-                                    Stretch="UniformToFill">
-                                    <frieren:ImageEx.Source>
-                                        <BitmapImage UriSource="{x:Bind Cover}" />
-                                    </frieren:ImageEx.Source>
-                                </frieren:ImageEx>
+                                    CornerRadius="9">
+                                    <Image Stretch="UniformToFill">
+                                        <Image.Source>
+                                            <BitmapImage UriSource="{x:Bind Cover}" />
+                                        </Image.Source>
+                                    </Image>
+                                </Border>
                                 <Grid HorizontalAlignment="Stretch">
                                     <StackPanel
                                         Margin="0,0,0,4"

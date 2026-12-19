@@ -235,7 +235,14 @@ public sealed partial class Settings : Page
 #if DEBUG
         VersionCode.Text += " Debug";
 #endif
-        FontBox.ItemsSource = SystemFonts.Value;
+        _taskRunner.Forget(LoadFontsAsync(), "enumerate system fonts");
+    }
+
+    private async Task LoadFontsAsync()
+    {
+        var fonts = await Task.Run(() => SystemFonts.Value);
+        if (!ReferenceEquals(Frame?.Content, this)) return;
+        FontBox.ItemsSource = fonts;
         UiFontBox.ItemsSource = UiFonts.Value;
     }
 
