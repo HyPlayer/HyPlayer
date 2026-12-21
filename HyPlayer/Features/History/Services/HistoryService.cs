@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Storage;
+using HyPlayer.Application.Loading;
 using HyPlayer.Application.Notifications;
 using HyPlayer.Domain.Settings;
 using HyPlayer.NeteaseApi.Models.ResponseModels;
@@ -24,6 +25,10 @@ public sealed class HistoryService : IHistoryService
     private const string SongHistoryInfoFileName = "songHistoryInfo";
     private const string UnnamedSongName = "未知歌曲";
     private const int SongHistoryLimit = 100;
+    private readonly SearchHistoryStore _searchHistory = new(
+        () => ApplicationData.Current.LocalSettings.Values["searchHistory"] as string,
+        json => ApplicationData.Current.LocalSettings.Values["searchHistory"] = json,
+        error => LoadFailureNotifier.Record("搜索历史", error));
     private readonly SemaphoreSlim _songInfoGate = new(1, 1);
     private readonly IProvidableItemRangeProvidable _itemRangeProvider;
     private readonly IProviderKnownTypeIds _knownTypeIds;
@@ -50,8 +55,6 @@ public sealed class HistoryService : IHistoryService
             values["songHistory"] = JsonDefaults.Serialize(list);
         if (values["songHistory"].ToString().StartsWith("[{"))
             values["songHistory"] = JsonDefaults.Serialize(list);
-        if (values["searchHistory"] == null)
-            values["searchHistory"] = JsonDefaults.Serialize(list);
         if (values["songlistHistory"] == null)
             values["songlistHistory"] = JsonDefaults.Serialize(list);
         if (values[CurPlayingListHistoryKey] == null)
@@ -206,15 +209,7 @@ public sealed class HistoryService : IHistoryService
         }
     }
 
-    public void AddSearchHistory(string text)
-    {
-        var list = JsonDefaults.Deserialize<List<string>>(
-            ApplicationData.Current.LocalSettings.Values["searchHistory"]?.ToString() ?? "[]") ?? [];
-        list.RemoveAll(item => item == text);
-        list.Insert(0, text);
-        ApplicationData.Current.LocalSettings.Values["searchHistory"] =
-            JsonDefaults.Serialize(list);
-    }
+    public void AddSearchHistory(string text) => _searchHistory.Add(text);
 
     public void AddSonglistHistory(string playlistId)
     {
@@ -293,11 +288,7 @@ public sealed class HistoryService : IHistoryService
         return [];
     }
 
-    public List<string> GetSearchHistory()
-    {
-        return JsonDefaults.Deserialize<List<string>>(
-            ApplicationData.Current.LocalSettings.Values["searchHistory"]?.ToString() ?? "[]") ?? [];
-    }
+    public List<string> GetSearchHistory() => _searchHistory.GetItems();
 
     public async Task<List<SingleSongBase>> GetCurrentPlayingListHistoryAsync()
     {
