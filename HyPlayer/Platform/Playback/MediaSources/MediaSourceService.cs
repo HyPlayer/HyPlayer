@@ -160,8 +160,12 @@ public sealed class MediaSourceService : IMediaSourceService, IPlaybackQualitySe
     {
         ct.ThrowIfCancellationRequested();
         if (IsNeteaseSong(song)
+            && allowDolby
             && await DownloadedTrackIndex.TryGetAsync(NeteaseTrack.IdOf(song)).ConfigureAwait(false) is { } downloaded)
-            return new LocalFileMediaResource(song, downloaded);
+            return new LocalFileMediaResource(song, downloaded)
+            {
+                ResolveFallbackAsync = ct => ResolveAsync(song, qualityTag, ct, allowDolby: false)
+            };
 
         var requestedLevel = qualityTag is NeteaseMusicQualityTag tag && !string.IsNullOrWhiteSpace(tag.Quality)
             ? tag.Quality

@@ -67,6 +67,7 @@ public sealed partial class DownloadObject : ObservableObject
     private readonly INotificationService _notification;
     private readonly SingleSongBase _providerSong;
     private readonly IResourceQualityTagProvidable _qualityTagProvider;
+    private readonly NeteaseSongUrlResolver? _urlResolver;
     private readonly DownloadSettings _downloadSettings;
     private readonly ApiSettings _apiSettings;
     private readonly LyricSettings _lyricSettings;
@@ -105,7 +106,8 @@ public sealed partial class DownloadObject : ObservableObject
         ILyricProvidable lyricProvider,
         IEnumerable<IMusicResourceProvidable> musicResourceProviders,
         IResourceQualityTagProvidable qualityTagProvider,
-        IDiagnosticsStateService diagnostics)
+        IDiagnosticsStateService diagnostics,
+        NeteaseSongUrlResolver? urlResolver = null)
     {
         _notification = notification;
         _uiThreadDispatcher = uiThreadDispatcher;
@@ -118,6 +120,7 @@ public sealed partial class DownloadObject : ObservableObject
                                   throw new ArgumentNullException(nameof(musicResourceProviders));
         _qualityTagProvider = qualityTagProvider;
         _diagnostics = diagnostics;
+        _urlResolver = urlResolver;
         _providerSong = song;
         AlbumName = song.Album?.Name ?? string.Empty;
         _downloadArtistNames = GetProviderArtistNames(song);
@@ -571,7 +574,11 @@ public sealed partial class DownloadObject : ObservableObject
                 return;
             }
 
-            var musicResource = await musicResourceProvider.GetMusicResourceAsync(NeteaseTrack.Of(_providerSong), qualityTag);
+            var musicResource = await ResolveMusicResourceAsync(
+                musicResourceProvider,
+                qualityTag,
+                _downloadSettings.PreferDolbyAtmos,
+                _downloadCancellation.Token);
 
             if (musicResource?.Uri is null)
             {
@@ -694,7 +701,74 @@ public sealed partial class DownloadObject : ObservableObject
         return song.CreatorList?.Where(name => !string.IsNullOrWhiteSpace(name)).ToArray() ?? [];
     }
 
-    private static string NormalizeAudioExtension(string? extension)
+    internal Task<MusicResourceBase?> ResolveMusicResourceAsync(
+        IMusicResourceProvidable musicResourceProvider,
+        ResourceQualityTag? qualityTag,
+        CancellationToken ct)
+    {
+        return ResolveMusicResourceAsync(
+            musicResourceProvider,
+            qualityTag,
+            _downloadSettings.PreferDolbyAtmos,
+            ct);
+    }
+
+    internal async Task<MusicResourceBase?> ResolveMusicResourceAsync(
+        IMusicResourceProvidable musicResourceProvider,
+        ResourceQualityTag? qualityTag,
+        bool preferDolbyAtmos,
+        CancellationToken ct)
+    {
+        if (preferDolbyAtmos
+            && _providerSong.ProviderId == "ncm"
+            && !string.IsNullOrWhiteSpace(_downloadSongId)
+            && _urlResolver is not null)
+        {
+            ResolvedSongUrl? dolby = null;
+            try
+            {
+                dolby = await _urlResolver.TryRequestDolbyAsync(_downloadSongId, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+            }
+
+            if (dolby is not null)
+            {
+                var uri = dolby.Uri;
+                var url = uri.ToString();
+                if (_apiSettings.UseHttpWhenGettingSongs &&
+                    url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (Uri.TryCreate("http://" + url["https://".Length..], UriKind.Absolute, out var httpUri))
+                        uri = httpUri;
+                }
+
+                var songUrl = dolby.Item;
+                return new NeteaseMusicResource
+                {
+                    Md5 = songUrl.Md5,
+                    Size = songUrl.Size,
+                    BitRate = songUrl.BitRate,
+                    EncodeType = songUrl.EncodeType,
+                    Time = songUrl.Time,
+                    MusicType = songUrl.Type,
+                    ExtensionName = string.IsNullOrWhiteSpace(songUrl.Type) ? songUrl.EncodeType : songUrl.Type,
+                    Level = songUrl.Level,
+                    GainDb = songUrl.Gain,
+                    Peak = songUrl.Peak,
+                    IsTrial = songUrl.FreeTrialInfo is not null,
+                    Uri = uri
+                };
+            }
+        }
+
+        return await musicResourceProvider
+            .GetMusicResourceAsync(NeteaseTrack.Of(_providerSong), qualityTag, ct)
+            .ConfigureAwait(false);
+    }
+
+    internal static string NormalizeAudioExtension(string? extension)
     {
         if (string.IsNullOrWhiteSpace(extension))
             throw new InvalidDataException("下载 API 未返回音频文件格式");
@@ -703,6 +777,7 @@ public sealed partial class DownloadObject : ObservableObject
         return normalized switch
         {
             "mp3" or "flac" or "ape" or "m4a" or "wav" or "aac" => normalized,
+            "mp4" => "m4a",
             _ => throw new InvalidDataException($"下载 API 返回了不支持的音频文件格式: {extension}")
         };
     }

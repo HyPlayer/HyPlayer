@@ -518,6 +518,15 @@
                                                 <ComboBoxItem Content="超清母带 (Master)" Tag="jymaster" />
                                             </ComboBox>
                                         </controls3:SettingsCard>
+                                        <controls3:SettingsCard
+                                            Description="需要相应会员权益。不可用时按上方的歌曲下载音质下载。"
+                                            Header="优先下载杜比全景声">
+                                            <ToggleSwitch
+                                                MinWidth="10"
+                                                HorizontalAlignment="Right"
+                                                AutomationProperties.Name="优先下载杜比全景声"
+                                                IsOn="{x:Bind Download.PreferDolbyAtmos, Mode=TwoWay}" />
+                                        </controls3:SettingsCard>
                                     </controls3:SettingsExpander.Items>
                                 </controls3:SettingsExpander>
 

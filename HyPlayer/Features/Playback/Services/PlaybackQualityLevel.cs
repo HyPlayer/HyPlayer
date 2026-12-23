@@ -9,6 +9,9 @@ internal static class PlaybackQualityLevel
 {
     internal static string Of(MusicResourceBase? resource)
     {
+        if (resource is LocalFileMediaResource { IsDolbyAtmos: true })
+            return "dolby";
+
         if (resource is not NeteaseMusicResource netease)
             return string.Empty;
 

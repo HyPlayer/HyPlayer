@@ -119,6 +119,12 @@ public partial class DownloadSettings : SettingsBase
         set => SetSettings(nameof(DownloadAudioRate), value);
     }
 
+    public bool PreferDolbyAtmos
+    {
+        get => GetSettings(nameof(PreferDolbyAtmos), false);
+        set => SetSettings(nameof(PreferDolbyAtmos), value);
+    }
+
     public bool PreferDownloadedFile
     {
         get => GetSettings(nameof(PreferDownloadedFile), true);

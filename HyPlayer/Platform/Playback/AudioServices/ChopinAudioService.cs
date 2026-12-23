@@ -319,7 +319,7 @@ public sealed class ChopinAudioService :
         {
             return await ConnectTicketAsync(musicResource, setAsPrimarySource, initialVolume, ctk);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException &&
+        catch (Exception ex) when (ex is not OperationCanceledException and not DirectPlaybackRequiredException &&
                                    musicResource is IChopinPlaybackSourceResource { ResolveFallbackAsync: { } fallback })
         {
             // Windows can reject a valid stream on systems without its decoder.
@@ -358,6 +358,8 @@ public sealed class ChopinAudioService :
             }
 
             ctk.ThrowIfCancellationRequested();
+            if (!setAsPrimarySource && source.UseNativeMediaPlayer)
+                throw new DirectPlaybackRequiredException();
             double audioGain;
             lock (_ticketSyncRoot)
                 audioGain = ResolveAudioGain(musicResource);

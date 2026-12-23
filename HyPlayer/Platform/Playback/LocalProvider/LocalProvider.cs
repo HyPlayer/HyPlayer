@@ -107,6 +107,7 @@ public sealed class LocalProvider : ProviderBase, IMusicResourceProvidable
             var file = await StorageFile.GetFileFromPathAsync(Uri.LocalPath);
             MediaSource mediaSource;
             InMemoryRandomAccessStream? decrypted = null;
+            var isDolby = false;
             if (TypeId == "ncm")
             {
                 using var stream = await file.OpenStreamForReadAsync();
@@ -138,12 +139,16 @@ public sealed class LocalProvider : ProviderBase, IMusicResourceProvidable
             }
             else
             {
+                isDolby = await MediaSourceFiles.IsDolbyAtmosFileAsync(file, file.FileType, ctk).ConfigureAwait(false);
                 mediaSource = string.Equals(file.FileType, ".flac", StringComparison.OrdinalIgnoreCase)
                     ? await RechunkedAudioSource.FromFileAsync(file)
                     : MediaSource.CreateFromStorageFile(file);
             }
 
-            var source = new AudioGraphPlaybackSource(mediaSource);
+            var source = new AudioGraphPlaybackSource(mediaSource)
+            {
+                UseNativeMediaPlayer = isDolby
+            };
             if (decrypted is not null)
             {
                 _ncmStreams.Add(source, decrypted);
