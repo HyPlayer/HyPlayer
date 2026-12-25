@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using HyPlayer.Application.Notifications;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.PlayCore.Abstraction.Models;
 using HyPlayer.PlayCore.Abstraction.Models.SingleItems;
@@ -72,7 +73,7 @@ internal sealed partial class ListenTogetherService
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"Multi listen together recommend failed: {ex}");
-            _notification.ShowMessage("推荐失败", ex.Message);
+            _notification.ShowException("推荐失败", ex);
         }
     }
 
@@ -101,7 +102,7 @@ internal sealed partial class ListenTogetherService
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"Multi listen together skip request failed: {ex}");
-            _notification.ShowMessage("切歌失败", ex.Message);
+            _notification.ShowException("切歌失败", ex);
         }
     }
 
@@ -492,7 +493,7 @@ internal sealed partial class ListenTogetherService
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"Multi listen together leave failed: {ex}");
-                _notification.ShowMessage("退出多人一起听时出错", ex.Message);
+                _notification.ShowException("退出多人一起听时出错", ex);
             }
 
             await CloseMultiAsync(multi, "已退出多人一起听").ConfigureAwait(false);

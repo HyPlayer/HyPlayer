@@ -251,7 +251,7 @@ public sealed partial class MainPage : Page
             ExpandedPlayer.Content = null;
             ExpandedPlayer.IsHitTestVisible = false;
             ExpandedPlayer.Visibility = Visibility.Collapsed;
-            Ioc.Default.GetRequiredService<INotificationService>().ShowMessage("无法打开歌词页面", ex.Message);
+            Ioc.Default.GetRequiredService<INotificationService>().ShowException("无法打开歌词页面", ex);
             _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal,
                 () => Ioc.Default.GetRequiredService<IPlaybackSurfaceCoordinator>().Collapse());
             return;

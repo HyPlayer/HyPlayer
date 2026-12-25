@@ -11,6 +11,7 @@ using Windows.Media.Devices;
 using AsyncAwaitBestPractices;
 using Depository.Abstraction.Interfaces;
 using Depository.Abstraction.Interfaces.NotificationHub;
+using HyPlayer.Application.Loading;
 using HyPlayer.Application.Notifications;
 using HyPlayer.Application.Threading;
 using HyPlayer.Domain;
@@ -882,7 +883,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         }
         catch (Exception ex)
         {
-            _notification.ShowMessage("切换音频设备失败", ex.Message);
+            _notification.ShowException("切换音频设备失败", ex);
         }
         finally
         {
@@ -1682,9 +1683,10 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
         await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         ResourceSaver.ReportLoad(timeout);
-        _notification.ShowMessage(
+        _notification.ShowErrorDetails(
             "加载超时",
-            $"网络较慢，{song.Name} 未能在 {timeout.TotalSeconds:0} 秒内加载完成。点击播放可重试，或切换到下一首");
+            $"网络较慢，{song.Name} 未能在 {timeout.TotalSeconds:0} 秒内加载完成。点击播放可重试，或切换到下一首",
+            DescribePlaybackSource(song));
     }
 
     private ChopinAudioTicket? FindIdleProgressiveTicket()
@@ -1851,7 +1853,7 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
             if (!IsCurrentPlaybackFailure(notification.Song))
                 return;
 
-            AnnouncePlaybackFailure(notification.Song, notification.Exception);
+            AnnouncePlaybackFailure(notification.Song, notification.Exception, notification.Reason);
             if (_restriction.HandlesPlaybackFailure(notification.Song))
             {
                 _state.IsPlaying = false;
@@ -1914,12 +1916,29 @@ public sealed partial class PlaybackControlService : IPlaybackControlService,
 
     private bool StopsOnPlaybackFailure => _playbackSettings.PlaybackFailureAction == PlaybackFailureAction.Stop;
 
-    private void AnnouncePlaybackFailure(SingleSongBase? failedSong, Exception? failure)
+    private string DescribePlaybackSource(SingleSongBase? song)
     {
-        if (failure is not null)
-            _notification.ShowMessage("歌曲播放失败", $"{failedSong?.Name}: {failure.Message}");
-        else
-            _notification.ShowMessage("歌曲无法播放", $"未能获取 {failedSong?.Name} 的音源");
+        return song?.ProviderId == "ncm"
+            ? $"网易云音乐，歌曲 ID={NeteaseTrack.IdOf(song)}，设置音质={_playbackSettings.AudioRate}"
+            : $"音源={song?.ProviderId}，类型={song?.TypeId}";
+    }
+
+    private void AnnouncePlaybackFailure(SingleSongBase? failedSong, Exception? failure, string? reason = null)
+    {
+        var source = DescribePlaybackSource(failedSong);
+        var unavailable = $"未能获取 {failedSong?.Name} 的音源";
+        if (failure is null)
+        {
+            _notification.ShowErrorDetails("歌曲无法播放", unavailable,
+                string.IsNullOrWhiteSpace(reason) ? source : $"{source}\r\n{reason}");
+            return;
+        }
+
+        var message = failure is NeteaseSongUrlResolver.SongUrlException
+            ? unavailable
+            : $"{failedSong?.Name}: {failure.Message}";
+        _notification.ShowErrorDetails("歌曲播放失败", message,
+            $"{source}\r\n{LoadFailureClassifier.Describe(failure)}");
     }
 
     private async Task StopFailedPlaybackAsync(SingleSongBase? failedSong)

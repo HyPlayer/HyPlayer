@@ -85,7 +85,7 @@ public partial class NavigationShellViewModel : ObservableObject
             IsLoading = LibraryLoad.IsLoading;
             UpdateStatusNode(_libraryStatusNode, LibraryLoad);
             if (e.PropertyName == nameof(LoadState.Phase) && LibraryLoad is { IsFailed: true, Failure: { } failure })
-                _notification.ShowMessage("获取歌单失败", failure.Reason);
+                _notification.ShowErrorDetails("获取歌单失败", failure.Reason, failure.Detail);
         };
         PodcastLoad.PropertyChanged += (_, _) => UpdateStatusNode(_podcastStatusNode, PodcastLoad);
         _auth = auth;

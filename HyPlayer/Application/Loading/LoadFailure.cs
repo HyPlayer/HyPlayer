@@ -169,14 +169,25 @@ public static class LoadFailureClassifier
         };
     }
 
-    private static string Describe(Exception exception)
+    internal static string Describe(Exception exception)
     {
-        var text = $"{exception.GetType().Name}: {exception.Message}";
+        var text = DescribeError(exception);
         var depth = 0;
         for (var inner = InnerOf(exception); inner is not null && depth < MaxDepth; inner = InnerOf(inner), depth++)
-            text += $" <- {inner.GetType().Name}: {inner.Message}";
+            text += $" <- {DescribeError(inner)}";
 
         return text;
+    }
+
+    private static string DescribeError(Exception exception)
+    {
+        var code = exception switch
+        {
+            ErrorResultBase provider => $"网易云音乐 code={provider.ErrorCode}",
+            HttpRequestException { StatusCode: { } status } => $"HTTP {(int)status}",
+            _ => $"HRESULT=0x{exception.HResult:X8}"
+        };
+        return $"{exception.GetType().Name} ({code}): {exception.Message}";
     }
 
     private static Exception? InnerOf(Exception exception)

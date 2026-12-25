@@ -47,7 +47,7 @@ public sealed class NeteaseSongUrlResolver
         if (!_cache.TryGetValue(cacheKey, out var cached) || DateTime.UtcNow - cached.FetchedAt >= _cacheLifetime)
         {
             cached = await SimpleCacher
-                .GetOrCreateCacheAsync<CachedSongUrl>(
+                .GetOrCreateCacheOrThrowAsync<CachedSongUrl>(
                     CacheType.SongUrl,
                     cacheKey,
                     () => FetchAsync(songId, level, preferDolby, ct),
@@ -56,7 +56,7 @@ public sealed class NeteaseSongUrlResolver
                 .ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if (cached is null)
-                throw new InvalidOperationException(FetchFailedMessage);
+                throw new SongUrlException(songId, level, "未获取到音源数据");
 
             _cache[cacheKey] = cached;
             PruneExpired();
@@ -68,14 +68,14 @@ public sealed class NeteaseSongUrlResolver
 
         var url = songUrl.Url;
         if (string.IsNullOrWhiteSpace(url))
-            return null;
+            throw new SongUrlException(songId, level, $"单曲 code={songUrl.Code}，播放地址为空");
 
         if (_apiSettings.UseHttpWhenGettingSongs && url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             url = "http://" + url["https://".Length..];
 
         return Uri.TryCreate(url, UriKind.Absolute, out var uri)
             ? new ResolvedSongUrl(uri, songUrl)
-            : null;
+            : throw new SongUrlException(songId, level, $"单曲 code={songUrl.Code}，播放地址无效");
     }
 
     internal async Task<CachedSongUrl> FetchAsync(string songId, string level, bool preferDolby, CancellationToken ct)
@@ -84,9 +84,15 @@ public sealed class NeteaseSongUrlResolver
         if (preferDolby && await TryRequestDolbyAsync(songId, ct).ConfigureAwait(false) is { } dolby)
             return new CachedSongUrl(dolby.Item, DateTime.UtcNow);
 
-        var item = await RetryPolicies.UrlFetch
+        var (item, message) = await RetryPolicies.UrlFetch
             .ExecuteAsync(() => RequestAsync(songId, level, ct))
             .ConfigureAwait(false);
+        if (item.FreeTrialInfo is null && !Uri.TryCreate(item.Url, UriKind.Absolute, out _))
+        {
+            var reason = string.IsNullOrWhiteSpace(item.Url) ? "播放地址为空" : "播放地址无效";
+            throw new SongUrlException(songId, level, $"单曲 code={item.Code}，{reason}，message={message}");
+        }
+
         return new CachedSongUrl(item, DateTime.UtcNow);
     }
 
@@ -107,7 +113,8 @@ public sealed class NeteaseSongUrlResolver
         return null;
     }
 
-    private async Task<SongUrlResponse.SongUrlItem> RequestAsync(string songId, string level, CancellationToken ct)
+    private async Task<(SongUrlResponse.SongUrlItem Item, string? Message)> RequestAsync(
+        string songId, string level, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var result = await _provider
@@ -115,13 +122,23 @@ public sealed class NeteaseSongUrlResolver
             .ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (result.IsError)
-            throw new InvalidOperationException(FetchFailedMessage, result.Error);
+            throw new SongUrlException(songId, level, "接口请求失败", result.Error);
 
-        if (result.Value?.SongUrls is not { Length: > 0 } songUrls || songUrls[0].Code != 200)
-            throw new InvalidOperationException(FetchFailedMessage);
+        var response = result.Value;
+        var item = response?.SongUrls is [var first, ..] ? first : null;
+        if (item is null || item.Code != 200)
+        {
+            var reason = item is null ? "歌曲数据为空" : $"单曲 code={item.Code}";
+            throw new SongUrlException(songId, level,
+                $"接口 code={response?.Code}，{reason}，message={response?.Message}");
+        }
 
-        return songUrls[0];
+        return (item, response.Message);
     }
+
+    internal sealed class SongUrlException(string songId, string level, string reason, Exception? inner = null)
+        : InvalidOperationException(
+            $"{FetchFailedMessage}（网易云音乐 SongUrl，歌曲 ID={songId}，请求音质={level}，{reason}）", inner) { }
 
     private void PruneExpired()
     {

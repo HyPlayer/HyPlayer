@@ -378,7 +378,7 @@ public sealed partial class DownloadObject : ObservableObject
                     Message = "写入音乐信息时出现错误" + ex.Message;
                 });
                 _diagnostics.AddError("写入音乐信息时出现错误" + ex.Message);
-                _notification.ShowMessage("写入信息错误: " + ex.Message, (ex.InnerException ?? new Exception()).Message);
+                _notification.ShowException("写入信息错误", ex);
             }
         });
     }
@@ -425,7 +425,7 @@ public sealed partial class DownloadObject : ObservableObject
                     HasPaused = true;
                     Progress = 100;
                 });
-                _notification.ShowMessage("下载歌词错误: " + ex.Message);
+                _notification.ShowException("下载歌词错误", ex);
             }
         });
     }

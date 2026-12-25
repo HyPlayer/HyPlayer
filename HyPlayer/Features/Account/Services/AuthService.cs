@@ -342,7 +342,7 @@ public class AuthService : IAuthService
         }
         catch (Exception ex)
         {
-            _notification.ShowMessage("红心操作失败", ex.Message);
+            _notification.ShowException("红心操作失败", ex);
         }
     }
 

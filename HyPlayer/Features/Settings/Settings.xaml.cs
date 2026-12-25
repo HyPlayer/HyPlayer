@@ -151,7 +151,7 @@ public sealed partial class Settings : Page
         }
         catch (Exception ex)
         {
-            _notification.ShowMessage("设置背景图失败", ex.Message);
+            _notification.ShowException("设置背景图失败", ex);
         }
     }
 
@@ -425,7 +425,7 @@ public sealed partial class Settings : Page
         }
         catch (Exception ex)
         {
-            _notification.ShowMessage("无法恢复默认下载路径", ex.Message);
+            _notification.ShowException("无法恢复默认下载路径", ex);
             return;
         }
 
@@ -462,7 +462,7 @@ public sealed partial class Settings : Page
         }
         catch (Exception ex)
         {
-            _notification.ShowMessage("无法恢复默认搜索路径", ex.Message);
+            _notification.ShowException("无法恢复默认搜索路径", ex);
             return;
         }
 

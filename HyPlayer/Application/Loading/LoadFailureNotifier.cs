@@ -20,7 +20,7 @@ public static class LoadFailureNotifier
             return;
 
         environment?.Record(title, failure);
-        notification.ShowMessage(title, failure.Reason);
+        notification.ShowErrorDetails(title, failure.Reason, failure.Detail);
     }
 
     public static void Record(string subject, Exception exception, CancellationToken cancellationToken = default)

@@ -50,7 +50,7 @@ public sealed class LocalFileImportService : ILocalFileImportService
             }
             catch (Exception ex)
             {
-                _notification.ShowMessage($"加载文件 {file.Name} 失败", ex.Message);
+                _notification.ShowException($"加载文件 {file.Name} 失败", ex);
             }
 
         return items;

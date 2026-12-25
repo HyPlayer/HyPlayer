@@ -282,7 +282,7 @@ public sealed class HistoryService : IHistoryService
         }
         catch (Exception e)
         {
-            _notification.ShowMessage("储存歌曲记录时发生错误", e.Message);
+            _notification.ShowException("储存歌曲记录时发生错误", e);
         }
 
         return [];

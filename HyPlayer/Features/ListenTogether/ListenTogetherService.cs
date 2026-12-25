@@ -474,7 +474,7 @@ internal sealed partial class ListenTogetherService : ObservableObject, IListenT
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"Listen together end failed: {ex}");
-                _notification.ShowMessage("结束一起听时出错", ex.Message);
+                _notification.ShowException("结束一起听时出错", ex);
             }
 
             await CloseSessionAsync(session, "一起听已结束").ConfigureAwait(false);

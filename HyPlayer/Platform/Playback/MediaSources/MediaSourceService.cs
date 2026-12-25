@@ -184,7 +184,7 @@ public sealed class MediaSourceService : IMediaSourceService, IPlaybackQualitySe
                 && await offline.FindOfflineFileAsync(song).ConfigureAwait(false) is { } offlineFile)
                 return new LocalFileMediaResource(song, offlineFile);
 
-            return null;
+            throw;
         }
 
         return resolved is null ? null : CreateResource(song, resolved, requestedLevel);
