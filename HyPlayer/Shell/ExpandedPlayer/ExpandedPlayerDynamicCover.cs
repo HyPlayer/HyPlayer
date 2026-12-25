@@ -20,6 +20,7 @@ using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Hosting;
 using Windows.UI.Xaml.Media;
+using Windows.UI.Xaml.Media.Imaging;
 
 namespace HyPlayer.Shell.ExpandedPlayer;
 
@@ -94,11 +95,11 @@ internal sealed class ExpandedPlayerDynamicCover : IDisposable
         Restart(forceRefresh);
     }
 
-    public void OnCoverDisplayed(object cover)
+    public void OnCoverDisplayed(object cover, BitmapImage bitmap)
     {
         if (_disposed || Poster is null || !ReferenceEquals(cover, Poster) || _pendingVideo is not { } video) return;
         _pendingVideo = null;
-        StartVideo(video);
+        StartVideo(video, SurfaceSizeFor((uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight));
     }
 
     public void UpdateLayout()
@@ -211,19 +212,19 @@ internal sealed class ExpandedPlayerDynamicCover : IDisposable
         return poster is not null;
     }
 
-    private void StartVideo(DynamicCoverVideo video)
+    private void StartVideo(DynamicCoverVideo video, Size? posterSize)
     {
         var target = FindTarget();
         if (target is null) return;
         EnsureVisuals();
         _crossfade = _settings.DynamicCoverLoopCrossfade && video.Source == DynamicCoverSource.Netease;
         _active ??= CreateSlot();
-        _active.Load(video.File, !_crossfade);
+        _active.Load(video.File, !_crossfade, posterSize);
         _visual!.Brush = _active.Brush;
         if (_crossfade)
         {
             _standby ??= CreateSlot();
-            _standby.Load(video.File, false);
+            _standby.Load(video.File, false, posterSize);
             _overlay!.StopAnimation("Opacity");
             _overlay.Opacity = 0;
             _overlay.Brush = _standby.Brush;
@@ -411,8 +412,8 @@ internal sealed class ExpandedPlayerDynamicCover : IDisposable
         var slot = ReferenceEquals(_active?.Player, player) ? _active
             : ReferenceEquals(_standby?.Player, player) ? _standby
             : null;
-        if (slot?.Source is null) return;
-        if (size is { } surfaceSize) player.SetSurfaceSize(surfaceSize);
+        if (slot?.Source is null || size is not { } surfaceSize) return;
+        slot.SetSurfaceSize(surfaceSize);
         slot.SurfaceReady = true;
         ShowVideo(generation);
     }
@@ -507,10 +508,21 @@ internal sealed class ExpandedPlayerDynamicCover : IDisposable
         public MediaSource? Source { get; private set; }
         public bool SurfaceReady { get; set; }
 
-        public void Load(StorageFile file, bool loop)
+        private Size? _surfaceSize;
+
+        public void SetSurfaceSize(Size size)
+        {
+            if (_surfaceSize == size) return;
+            Player.SetSurfaceSize(size);
+            _surfaceSize = size;
+        }
+
+        public void Load(StorageFile file, bool loop, Size? posterSize)
         {
             Unload();
-            SurfaceReady = false;
+            // The first frame can be queued at the default aspect ratio before MediaOpened.
+            // Prime the surface with the poster, then confirm its size from the video.
+            if (posterSize is { } size) SetSurfaceSize(size);
             Player.IsLoopingEnabled = loop;
             Source = MediaSource.CreateFromStorageFile(file);
             Player.Source = Source;
@@ -518,6 +530,8 @@ internal sealed class ExpandedPlayerDynamicCover : IDisposable
 
         public void Unload()
         {
+            SurfaceReady = false;
+            _surfaceSize = null;
             Player.Pause();
             Player.Source = null;
             Source?.Dispose();

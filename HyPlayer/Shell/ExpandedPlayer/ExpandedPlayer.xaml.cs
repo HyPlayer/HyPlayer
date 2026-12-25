@@ -2138,7 +2138,7 @@ public sealed partial class ExpandedPlayer : Page
 
         ViewModel.Cover = bitmap;
         _hasDisplayedCover = true;
-        _dynamicCover.OnCoverDisplayed(ticket.Cover);
+        _dynamicCover.OnCoverDisplayed(ticket.Cover, bitmap);
         var fadeIn = compositor.CreateScalarKeyFrameAnimation();
         fadeIn.InsertKeyFrame(1f, 1f,
             compositor.CreateCubicBezierEasingFunction(new Vector2(0f, 0f), new Vector2(0.2f, 1f)));
