@@ -1,5 +1,21 @@
 # Lyric performance probes
 
+## Expanded player memory
+
+Start HyPlayer Dev in compact mode with a track playing. Keep the window visible,
+use the same track, window size and background settings across builds, and run
+`./scripts/performance/Measure-LyricMemory.ps1 -Rounds 10` in PowerShell on Windows.
+The probe invokes the Dev window's expand and collapse buttons through UI Automation.
+It writes a CSV under `artifacts/performance/lyrics-memory` and leaves playback running.
+
+Compare the median and range for each stage. Expanded and Closed are sampled three
+seconds after the corresponding action. Settled is sampled another three seconds
+later. Compare dedicated GPU memory against Start within each run and check whether
+thread and handle counts return to their compact levels. GPU memory and process
+private bytes are separate metrics and should not be added together. For native
+snapshots, run a separate pass with matching NativeAOT symbols to avoid changing
+the timing of this probe.
+
 ## Direct drawing
 
 `Measure-DirectLyricDrawing.ps1 -BaselineDirectory <managed-b649fb4c-output>` builds isolated

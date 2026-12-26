@@ -8,8 +8,10 @@
     xmlns:controls1="using:HyPlayer.UI.Controls"
     xmlns:frieren="using:Microsoft.Toolkit.Uwp.UI.Controls"
     xmlns:hyplayer="using:HyPlayer.Platform.Xaml"
+    xmlns:local="using:HyPlayer.Shell.ExpandedPlayer"
     xmlns:media="using:CommunityToolkit.WinUI.Media"
     xmlns:muxc="using:Microsoft.UI.Xaml.Controls"
+    xmlns:primitives="using:HyPlayer.UI.Controls.Primitives"
     xmlns:ui="using:CommunityToolkit.WinUI"
     xmlns:win2d="using:Microsoft.Graphics.Canvas.UI.Xaml"
     muxc:BackdropMaterial.ApplyToRootOrPageBackground="True"
@@ -73,6 +75,36 @@
                 To="0"
                 Duration="0:0:0.25" />
         </Storyboard>
+        <Storyboard x:Name="ImmersiveHintStoryboard">
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetName="ImmersiveHintOffset" Storyboard.TargetProperty="Y">
+                <LinearDoubleKeyFrame KeyTime="0:0:0" Value="-8" />
+                <EasingDoubleKeyFrame KeyTime="0:0:0.35" Value="0">
+                    <EasingDoubleKeyFrame.EasingFunction>
+                        <CircleEase EasingMode="EaseOut" />
+                    </EasingDoubleKeyFrame.EasingFunction>
+                </EasingDoubleKeyFrame>
+                <LinearDoubleKeyFrame KeyTime="0:0:2.8" Value="0" />
+                <EasingDoubleKeyFrame KeyTime="0:0:3.3" Value="-8">
+                    <EasingDoubleKeyFrame.EasingFunction>
+                        <CircleEase EasingMode="EaseIn" />
+                    </EasingDoubleKeyFrame.EasingFunction>
+                </EasingDoubleKeyFrame>
+            </DoubleAnimationUsingKeyFrames>
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetName="ImmersiveHint" Storyboard.TargetProperty="Opacity">
+                <LinearDoubleKeyFrame KeyTime="0:0:0" Value="0" />
+                <EasingDoubleKeyFrame KeyTime="0:0:0.3" Value="1">
+                    <EasingDoubleKeyFrame.EasingFunction>
+                        <CircleEase EasingMode="EaseOut" />
+                    </EasingDoubleKeyFrame.EasingFunction>
+                </EasingDoubleKeyFrame>
+                <LinearDoubleKeyFrame KeyTime="0:0:2.8" Value="1" />
+                <EasingDoubleKeyFrame KeyTime="0:0:3.3" Value="0">
+                    <EasingDoubleKeyFrame.EasingFunction>
+                        <CircleEase EasingMode="EaseIn" />
+                    </EasingDoubleKeyFrame.EasingFunction>
+                </EasingDoubleKeyFrame>
+            </DoubleAnimationUsingKeyFrames>
+        </Storyboard>
         <Storyboard x:Name="ShowAni" />
         <Storyboard x:Name="CollapseAni" />
 
@@ -114,6 +146,69 @@
             Grid.Column="0"
             Background="Transparent"
             Canvas.ZIndex="1" />
+        <Button
+            x:Name="BtnCollapsePage"
+            Grid.Row="1"
+            Width="48"
+            Height="24"
+            Margin="0,2,0,0"
+            Padding="0"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Top"
+            AutomationProperties.Name="收起"
+            Background="Transparent"
+            BorderThickness="0"
+            Canvas.ZIndex="3"
+            Click="BtnCollapsePage_Click"
+            CornerRadius="12"
+            IsHitTestVisible="False"
+            Opacity="0"
+            ToolTipService.ToolTip="收起">
+            <FontIcon
+                FontSize="16"
+                Foreground="{x:Bind ViewModel.PlaybackAccentBrush, Mode=OneWay}"
+                Glyph="&#xE70D;" />
+        </Button>
+        <Border
+            x:Name="ImmersiveHint"
+            Grid.Row="1"
+            Margin="0,24,0,0"
+            Padding="18,10"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Top"
+            Background="#B3000000"
+            Canvas.ZIndex="4"
+            CornerRadius="10"
+            IsHitTestVisible="False"
+            Opacity="0">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="ImmersiveHintOffset" />
+            </Border.RenderTransform>
+            <TextBlock
+                FontSize="14"
+                Foreground="White"
+                Text="已进入沉浸模式，按 Esc 退出" />
+        </Border>
+        <Border
+            x:Name="LyricPreviewHint"
+            Grid.Row="1"
+            Margin="0,24,0,0"
+            Padding="18,10"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Top"
+            Background="#B3000000"
+            Canvas.ZIndex="4"
+            CornerRadius="10"
+            IsHitTestVisible="False"
+            Opacity="0">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="LyricPreviewHintOffset" Y="-8" />
+            </Border.RenderTransform>
+            <TextBlock
+                FontSize="14"
+                Foreground="White"
+                Text="当前正在预览歌词，按下鼠标右键或 Esc 以快速复位" />
+        </Border>
         <win2d:CanvasAnimatedControl
             x:Name="LuminousBackground"
             Grid.Row="0"
@@ -194,6 +289,36 @@
                 Grid.Row="2"
                 Grid.Column="2" />
         </Grid>
+        <Border
+            x:Name="BrightDimmer"
+            Grid.Row="0"
+            Grid.RowSpan="3"
+            Canvas.ZIndex="-1"
+            IsHitTestVisible="False" />
+        <Grid
+            x:Name="BoundlessLeft"
+            Grid.RowSpan="3"
+            HorizontalAlignment="Left"
+            Background="Transparent"
+            Tapped="LeftPanel_Tapped"
+            Visibility="Collapsed">
+            <local:BoundlessCoverView
+                x:Name="BoundlessCover"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Stretch">
+                <Grid x:Name="BoundlessArtwork">
+                    <Rectangle IsHitTestVisible="False">
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop x:Name="CoverShadeStart" Offset="0.28" Color="#00000000" />
+                                <GradientStop x:Name="CoverShadeMiddle" Offset="0.7" Color="#99000000" />
+                                <GradientStop x:Name="CoverShadeEnd" Offset="1" Color="#D9000000" />
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                </Grid>
+            </local:BoundlessCoverView>
+        </Grid>
         <Grid
             x:Name="MainGrid"
             Grid.Row="1"
@@ -208,6 +333,9 @@
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Center"
                 Tapped="LeftPanel_Tapped">
+                <Grid.RenderTransform>
+                    <CompositeTransform x:Name="LeftPanelTransform" />
+                </Grid.RenderTransform>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="2*" />
                     <RowDefinition Height="1*" />
@@ -269,17 +397,27 @@
                     </frieren:ImageEx.ContextFlyout>
                 </frieren:ImageEx>
                 <Grid
+                    x:Name="SongInfo"
                     Grid.Row="1"
                     Margin="20,0,20,20"
+                    PointerEntered="SongInfo_PointerEntered"
+                    PointerExited="SongInfo_PointerExited"
+                    KeyDown="SongInfo_KeyDown"
+                    SizeChanged="SongInfo_SizeChanged"
                     CornerRadius="0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <controls1:AutoScrollView
+                        x:Name="SongTitleScrollView"
                         Grid.Row="0"
                         HorizontalAlignment="Center"
                         IsPlaying="True">
+                        <controls1:AutoScrollView.RenderTransform>
+                            <ScaleTransform x:Name="BoundlessTitleScale" />
+                        </controls1:AutoScrollView.RenderTransform>
                         <TextBlock
                             x:Name="TextBlockSongTitle"
                             FontSize="46"
@@ -289,8 +427,19 @@
                             IsTextSelectionEnabled="True"
                             Text="{x:Bind ViewModel.SongName, Mode=OneWay}" />
                     </controls1:AutoScrollView>
+                    <FontIcon
+                        x:Name="ExpandControlsHint"
+                        Margin="0,0,10,0"
+                        HorizontalAlignment="Right"
+                        FontSize="16"
+                        Foreground="{x:Bind ViewModel.PlaybackAccentBrush, Mode=OneWay}"
+                        Glyph="&#xE70E;"
+                        IsHitTestVisible="False"
+                        Opacity="0"
+                        Visibility="Collapsed" />
 
                     <alignableWrapPanel:AlignableWrapPanel
+                        x:Name="SongDetails"
                         Grid.Row="1"
                         HorizontalContentAlignment="Center"
                         HorizontalSpacing="12"
@@ -300,6 +449,7 @@
 
                         <HyperlinkButton
                             Name="SingerHyperlinkBtn"
+                            AutomationProperties.Name="歌手"
                             Click="TextBlockSinger_OnTapped"
                             FontSize="20"
                             Foreground="{x:Bind ViewModel.PlaybackAccentBrush, Mode=OneWay}"
@@ -308,8 +458,16 @@
                                 <TextBlock Name="SingerTextBlock" Text="{x:Bind ViewModel.Artist, Mode=OneWay}" />
                             </controls1:AutoScrollView>
                         </HyperlinkButton>
+                        <TextBlock
+                            x:Name="SongDetailsSeparator"
+                            VerticalAlignment="Center"
+                            FontSize="15"
+                            Foreground="{x:Bind ViewModel.PlaybackAccentBrush, Mode=OneWay}"
+                            Text="{x:Bind DetailSeparator(ViewModel.Artist, ViewModel.Album), Mode=OneWay}"
+                            Visibility="Collapsed" />
                         <HyperlinkButton
                             Name="AlbumHyperlinkBtn"
+                            AutomationProperties.Name="专辑"
                             Click="AlbumHyperlinkBtn_OnTapped"
                             FontSize="20"
                             Foreground="{x:Bind ViewModel.PlaybackAccentBrush, Mode=OneWay}"
@@ -321,9 +479,19 @@
                         </HyperlinkButton>
 
                     </alignableWrapPanel:AlignableWrapPanel>
+                    <local:ExpandedPlaybackControls
+                        x:Name="ApplePlaybackControls"
+                        Grid.Row="2"
+                        MinWidth="280"
+                        Margin="0,16,0,0"
+                        HorizontalAlignment="Stretch"
+                        x:Load="False" />
                 </Grid>
             </Grid>
-            <Grid x:Name="RightPanel" Grid.Column="1" />
+            <Grid
+                x:Name="RightPanel"
+                Grid.Column="1"
+                SizeChanged="RightPanel_SizeChanged" />
             <Button
                 x:Name="MoreBtn"
                 Grid.Row="1"
@@ -336,13 +504,15 @@
                 HorizontalAlignment="Right"
                 VerticalAlignment="Bottom"
                 x:FieldModifier="public"
+                AutomationProperties.Name="更多"
                 Background="Transparent"
                 BorderThickness="0"
                 Canvas.ZIndex="2"
                 CornerRadius="30"
-                Style="{StaticResource ButtonRevealStyle}">
+                Style="{StaticResource ButtonRevealStyle}"
+                ToolTipService.ToolTip="更多">
                 <Button.Flyout>
-                    <MenuFlyout>
+                    <MenuFlyout Opening="MoreFlyout_Opening">
                         <ToggleMenuFlyoutItem
                             Name="ToggleButtonTranslation"
                             HorizontalContentAlignment="Left"
@@ -403,6 +573,33 @@
                                 <FontIcon Glyph="&#xE1A1;" />
                             </ToggleMenuFlyoutItem.Icon>
                         </ToggleMenuFlyoutItem>
+                        <ToggleMenuFlyoutItem
+                            x:Name="BtnToggleBoundless"
+                            Click="BtnToggleBoundless_Click"
+                            Text="无界模式">
+                            <ToggleMenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE91B;" />
+                            </ToggleMenuFlyoutItem.Icon>
+                        </ToggleMenuFlyoutItem>
+                        <ToggleMenuFlyoutItem
+                            x:Name="BtnToggleImmersive"
+                            HorizontalContentAlignment="Left"
+                            Background="Transparent"
+                            Click="BtnToggleImmersive_Click"
+                            Text="沉浸模式">
+                            <ToggleMenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE740;" />
+                            </ToggleMenuFlyoutItem.Icon>
+                        </ToggleMenuFlyoutItem>
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem
+                            x:Name="ReloadCoverItem"
+                            Click="ReloadCover_Click"
+                            Text="重载封面与背景渲染" />
+                        <MenuFlyoutItem
+                            x:Name="ReloadLyricsItem"
+                            Click="ReloadLyrics_Click"
+                            Text="重载歌词" />
                         <MenuFlyoutSeparator />
                         <MenuFlyoutItem
                             HorizontalContentAlignment="Left"
@@ -412,6 +609,42 @@
                             HorizontalContentAlignment="Left"
                             Click="BtnLoadLocalLyric"
                             Text="加载本地歌词" />
+                        <MenuFlyoutSubItem x:Name="LyricSourceMenu" Text="歌词来源">
+                            <MenuFlyoutSubItem.Icon>
+                                <FontIcon Glyph="&#xE8D6;" />
+                            </MenuFlyoutSubItem.Icon>
+                            <muxc:RadioMenuFlyoutItem
+                                x:Name="LyricSourceAuto"
+                                Click="LyricSource_Click"
+                                GroupName="LyricSource"
+                                Tag="Auto"
+                                Text="自动" />
+                            <MenuFlyoutSeparator />
+                            <muxc:RadioMenuFlyoutItem
+                                x:Name="LyricSourceOwn"
+                                Click="LyricSource_Click"
+                                GroupName="LyricSource"
+                                Tag="Own"
+                                Text="网易云" />
+                            <muxc:RadioMenuFlyoutItem
+                                x:Name="LyricSourceAmll"
+                                Click="LyricSource_Click"
+                                GroupName="LyricSource"
+                                Tag="Amll"
+                                Text="AMLL TTML Database" />
+                            <muxc:RadioMenuFlyoutItem
+                                x:Name="LyricSourceKugou"
+                                Click="LyricSource_Click"
+                                GroupName="LyricSource"
+                                Tag="Kugou"
+                                Text="酷狗音乐" />
+                            <muxc:RadioMenuFlyoutItem
+                                x:Name="LyricSourceLrclib"
+                                Click="LyricSource_Click"
+                                GroupName="LyricSource"
+                                Tag="Lrclib"
+                                Text="LRCLIB" />
+                        </MenuFlyoutSubItem>
                         <MenuFlyoutSeparator />
                         <MenuFlyoutItem
                             HorizontalContentAlignment="Left"
@@ -435,6 +668,11 @@
                                 </ControlTemplate>
                             </MenuFlyoutItem.Template>
                         </MenuFlyoutItem>
+                        <ToggleMenuFlyoutItem
+                            HorizontalContentAlignment="Left"
+                            Click="SpeedChangesPitch_Click"
+                            IsChecked="{x:Bind ViewModel.PlaybackSettings.SpeedChangesPitch, Mode=OneWay}"
+                            Text="变调" />
                     </MenuFlyout>
                 </Button.Flyout>
                 <Button.Content>
@@ -442,6 +680,34 @@
                 </Button.Content>
             </Button>
         </Grid>
-
+        <Grid
+            x:Name="BoundlessSeek"
+            Grid.Row="2"
+            VerticalAlignment="Bottom"
+            Canvas.ZIndex="2"
+            Visibility="Collapsed">
+            <primitives:FluidBar
+                x:Name="EdgeProgress"
+                VerticalAlignment="Bottom"
+                AutomationProperties.Name="播放进度"
+                BarBrush="{x:Bind ViewModel.PlaybackAccentBrush, Mode=OneWay}"
+                Value="{x:Bind ViewModel.Progress, Mode=OneWay}"
+                PointerEntered="EdgeProgress_PointerEntered"
+                PointerExited="EdgeProgress_PointerExited" />
+            <Border
+                x:Name="SeekPreview"
+                Padding="8,4"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Bottom"
+                Background="#D9000000"
+                CornerRadius="5"
+                IsHitTestVisible="False"
+                Visibility="Collapsed">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="SeekPreviewOffset" Y="-18" />
+                </Border.RenderTransform>
+                <TextBlock x:Name="SeekPreviewTime" FontSize="13" Foreground="White" />
+            </Border>
+        </Grid>
     </Grid>
 </Page>

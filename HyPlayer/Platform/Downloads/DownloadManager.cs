@@ -11,6 +11,7 @@ using HyPlayer.Application.Diagnostics;
 using HyPlayer.Application.Notifications;
 using HyPlayer.Application.Threading;
 using HyPlayer.Domain.Settings;
+using HyPlayer.Platform.Playback.MediaSources;
 using HyPlayer.Platform.Runtime;
 using HyPlayer.PlayCore.Abstraction.Interfaces.ProvidableItem;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
@@ -38,6 +39,7 @@ internal static class DownloadManager
     private static INotificationService Notification => Ioc.Default.GetRequiredService<INotificationService>();
     private static IUIThreadDispatcher UIThreadDispatcher => Ioc.Default.GetRequiredService<IUIThreadDispatcher>();
     private static DownloadSettings DownloadSettings => Ioc.Default.GetRequiredService<DownloadSettings>();
+    private static ApiSettings ApiSettings => Ioc.Default.GetRequiredService<ApiSettings>();
     private static LyricSettings LyricSettings => Ioc.Default.GetRequiredService<LyricSettings>();
     private static HttpClient HttpClient => Ioc.Default.GetRequiredService<HttpClient>();
     private static ILyricProvidable LyricProvider => Ioc.Default.GetRequiredService<ILyricProvidable>();
@@ -47,6 +49,9 @@ internal static class DownloadManager
 
     private static IResourceQualityTagProvidable QualityTagProvider =>
         Ioc.Default.GetRequiredService<IResourceQualityTagProvidable>();
+
+    private static NeteaseSongUrlResolver UrlResolver =>
+        Ioc.Default.GetRequiredService<NeteaseSongUrlResolver>();
 
     private static IDiagnosticsStateService Diagnostics => Ioc.Default.GetRequiredService<IDiagnosticsStateService>();
 
@@ -153,12 +158,14 @@ internal static class DownloadManager
             Notification,
             UIThreadDispatcher,
             DownloadSettings,
+            ApiSettings,
             LyricSettings,
             HttpClient,
             LyricProvider,
             MusicResourceProviders,
             QualityTagProvider,
-            Diagnostics);
+            Diagnostics,
+            UrlResolver);
     }
 
     public static void CacheAlbumPicture(string albumId, Picture picture)

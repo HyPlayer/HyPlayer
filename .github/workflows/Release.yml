@@ -5,6 +5,8 @@ on:
 
 jobs:       
   build:
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
     strategy:
       matrix:
         configuration: [Release]
@@ -49,11 +51,12 @@ jobs:
         Platform: ${{ matrix.platform }}
         
     - name: Set AppxManifest Version and Package Name
+      id: manifest
       shell: pwsh
       run: |
               $MANIFEST = [xml](Get-Content HyPlayer.Package\Package.appxmanifest)
               $VERSION = $MANIFEST.Package.Identity.Version
-              "VERSION=$VERSION" >> $env:GITHUB_ENV
+              "version=$VERSION" >> $env:GITHUB_OUTPUT
               echo "Currently Building Version Is"
               echo $VERSION
               $MANIFEST.Package.Identity.Name = "48848aaaaaaccd.HyPlayer"
@@ -136,20 +139,42 @@ jobs:
         signing-policy-slug: 'release'
         github-artifact-id: '${{ steps.upload-unsigned-artifact.outputs.artifact-id }}'
         wait-for-completion: true
-        output-artifact-directory: 'OutputArtifacts'  
+        output-artifact-directory: 'OutputArtifacts'
 
-    - name: Upload build artifacts 
-      uses: ncipollo/release-action@v1
+    - name: Stage release package
+      uses: actions/upload-artifact@v4
       with:
-        artifacts: 'OutputArtifacts\**\HyPlayer.Package_*.msix'
-        allowUpdates: true
-        artifactErrorsFailBuild: true
-        name: "HyPlayer Release Build ${{ env.VERSION }}"
-        replacesArtifacts: true
-        draft: true
-        bodyFile: CHANGELOG_RELEASE.md
-        tag: "${{ env.VERSION }}"
-        
+        name: release-${{ matrix.platform }}
+        if-no-files-found: error
+        compression-level: 0
+        overwrite: true
+        path: OutputArtifacts/**/HyPlayer.Package_*.msix
+
+  publish:
+    needs: build
+    permissions:
+      contents: write
+    uses: ./.github/workflows/Publish.yml
+    with:
+      tag: ${{ needs.build.outputs.version }}
+      title: HyPlayer Release Build ${{ needs.build.outputs.version }}
+      changelog: CHANGELOG_RELEASE.md
+
+  upload:
+    needs: [build, publish]
+    runs-on: windows-2025-vs2026
+    strategy:
+      matrix:
+        platform: [x64, arm64]
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        name: release-${{ matrix.platform }}
+        path: OutputArtifacts
+
     - name: Upload to Server - x64
       shell: pwsh
       if: ${{matrix.platform == 'x64'}}

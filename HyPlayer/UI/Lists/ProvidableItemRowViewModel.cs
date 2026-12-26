@@ -27,7 +27,6 @@ public sealed partial class ProvidableItemRowViewModel : ObservableObject
     public required bool CanOpenRichMedia { get; init; }
     public required bool CanOpenCreators { get; init; }
     public required bool CanDownload { get; init; }
-    public required bool CanCollect { get; init; }
     public required bool IsAvailable { get; init; }
     public required IReadOnlyList<PersonBase> Creators { get; init; }
     public required AlbumBase? Album { get; init; }
@@ -45,6 +44,13 @@ public sealed partial class ProvidableItemRowViewModel : ObservableObject
     public bool HasLineTwo => !string.IsNullOrWhiteSpace(LineTwo);
     public bool HasLineThree => !string.IsNullOrWhiteSpace(LineThree);
     public bool HasTranslation => !string.IsNullOrWhiteSpace(Translation);
+    public string AccessibleName => HasLineOne ? $"{Title} - {LineOne}" : Title;
+
+    public override string ToString()
+    {
+        return AccessibleName;
+    }
+
     public SingleSongBase? AsPlayableSong => Item as SingleSongBase;
     public Visibility CurrentVisible => IsCurrent ? Visibility.Visible : Visibility.Collapsed;
     public Visibility LineOneVisible => HasLineOne ? Visibility.Visible : Visibility.Collapsed;
@@ -85,8 +91,24 @@ public sealed partial class ProvidableItemRowViewModel : ObservableObject
     }
 }
 
-public sealed partial class ProvidableItemRowGroup(IEnumerable<ProvidableItemRowViewModel> items)
-    : ObservableList<ProvidableItemRowViewModel>(items)
+public sealed partial class ProvidableItemRowGroup : ObservableObject, IDisposable
 {
-    public string Key { get; set; } = string.Empty;
+    public ProvidableItemRowGroup(string key, IEnumerable<ProvidableItemRowViewModel> items)
+    {
+        Key = key;
+        Rows = new ObservableList<ProvidableItemRowViewModel>(items);
+        Items = Rows.ToNotifyCollectionChanged();
+    }
+
+    public string Key { get; }
+    public ObservableList<ProvidableItemRowViewModel> Rows { get; }
+    public NotifyCollectionChangedSynchronizedViewList<ProvidableItemRowViewModel> Items { get; }
+    [ObservableProperty] public partial bool ShowHeader { get; set; }
+
+    public void Dispose() => Items.Dispose();
+
+    public override string ToString()
+    {
+        return Key;
+    }
 }
