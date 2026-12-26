@@ -1,0 +1,96 @@
+name: Publish GitHub Release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      title:
+        type: string
+        required: true
+      intro:
+        type: string
+      changelog:
+        type: string
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: github-release-${{ inputs.tag }}
+      cancel-in-progress: false
+    env:
+      TAG: ${{ inputs.tag }}
+      NIGHTLY: ${{ inputs.tag == 'actions-build' || inputs.tag == 'actions-build-signed' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: packages
+
+      - name: Verify both packages and prepare release notes
+        id: prepare
+        shell: pwsh
+        env:
+          INTRO: ${{ inputs.intro }}
+          CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          $packages = foreach ($platform in 'x64', 'arm64') {
+            $files = @(Get-ChildItem "packages/release-$platform" -File -Recurse)
+            $pattern = if ($env:TAG -eq 'actions-build') {
+              "HyPlayer-ActionsBuild-$platform.zip"
+            } else {
+              "HyPlayer.Package_*_${platform}.msix"
+            }
+            if ($files.Count -ne 1 -or $files[0].Name -notlike $pattern -or !$files[0].Length) {
+              throw "Expected one non-empty $pattern"
+            }
+            $files[0].FullName
+          }
+          "artifacts=$($packages -join ',')" >> $env:GITHUB_OUTPUT
+          ./.github/scripts/New-ReleaseNotes.ps1
+
+      - name: Publish both architectures
+        if: steps.prepare.outputs.skip != 'true'
+        uses: ncipollo/release-action@v1
+        with:
+          tag: ${{ inputs.tag }}
+          commit: ${{ github.sha }}
+          name: ${{ inputs.title }}
+          bodyFile: release-notes.md
+          draft: ${{ env.NIGHTLY != 'true' }}
+          prerelease: ${{ env.NIGHTLY == 'true' }}
+          artifacts: ${{ steps.prepare.outputs.artifacts }}
+          artifactErrorsFailBuild: true
+          allowUpdates: true
+          replacesArtifacts: true
+
+      - name: Advance nightly tag and remove obsolete packages
+        if: env.NIGHTLY == 'true' && steps.prepare.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $current = (Get-ChildItem packages -File -Recurse).Name
+          $assets = gh release view $env:TAG --json assets --jq '.assets[].name'
+          foreach ($file in $current) {
+            if ($file -notin $assets) { throw "Missing release asset: $file" }
+          }
+          $ref = "refs/tags/$env:TAG"
+          if (git tag --list $env:TAG) {
+            $old = git rev-parse $ref
+            git push "--force-with-lease=${ref}:$old" origin "HEAD:$ref"
+          }
+          foreach ($asset in $assets) {
+            if ($asset -match '^(HyPlayer\.Package_.*\.msix|HyPlayer-ActionsBuild-.*\.zip)$' -and $asset -notin $current) {
+              gh release delete-asset $env:TAG $asset --yes
+            }
+          }

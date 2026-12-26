@@ -146,16 +146,22 @@ jobs:
       shell: pwsh
       run: |
              Compress-Archive -Path "${{ env.Wap_Project_Directory }}\\AppPackages*" -Destination "HyPlayer-ActionsBuild-${{ matrix.platform }}.zip"
-             
-    - name: Upload build artifacts 
-      uses: ncipollo/release-action@v1
+
+    - name: Stage release package
+      uses: actions/upload-artifact@v4
       with:
-        artifacts: "HyPlayer-ActionsBuild-${{ matrix.platform }}.zip"
-        allowUpdates: true
-        artifactErrorsFailBuild: true
-        body: '> 这是 GitHub Actions 的自动编译,将会在每次Commit之后进行编译. 内容可能不稳定,如非特别需要,请使用加入内测使用 App Center Canary 版本. 使用此版本出现的问题概不负责'
-        name: "HyPlayer GitHub Actions Build"
-        prerelease: true
-        replacesArtifacts: true
-        tag: "actions-build"
-        
+        name: release-${{ matrix.platform }}
+        if-no-files-found: error
+        compression-level: 0
+        overwrite: true
+        path: HyPlayer-ActionsBuild-${{ matrix.platform }}.zip
+
+  publish:
+    needs: ci_build
+    permissions:
+      contents: write
+    uses: ./.github/workflows/Publish.yml
+    with:
+      tag: "actions-build"
+      title: "HyPlayer GitHub Actions Build"
+      intro: '> 这是 GitHub Actions 的自动编译,将会在每次Commit之后进行编译. 内容可能不稳定,如非特别需要,请使用加入内测使用 App Center Canary 版本. 使用此版本出现的问题概不负责'

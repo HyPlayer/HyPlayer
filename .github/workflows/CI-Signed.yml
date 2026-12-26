@@ -139,16 +139,22 @@ jobs:
         github-artifact-id: '${{ steps.upload-unsigned-artifact.outputs.artifact-id }}'
         wait-for-completion: true
         output-artifact-directory: 'OutputArtifacts'
-             
-    - name: Upload build artifacts 
-      uses: ncipollo/release-action@v1
+
+    - name: Stage release package
+      uses: actions/upload-artifact@v4
       with:
-        artifacts: 'OutputArtifacts\**\HyPlayer.Package_*.msix'
-        allowUpdates: true
-        artifactErrorsFailBuild: true
-        body: '> 这是 GitHub Actions 的自动编译, 并经过SignPath提供的证书进行签名。 内容可能不稳定,如非特别需要,请使用加入内测使用Canary 版本. 使用此版本出现的问题概不负责'
-        name: "HyPlayer GitHub Actions Signed Build"
-        prerelease: true
-        replacesArtifacts: true
-        tag: "actions-build-signed"
-        
+        name: release-${{ matrix.platform }}
+        if-no-files-found: error
+        compression-level: 0
+        overwrite: true
+        path: OutputArtifacts/**/HyPlayer.Package_*.msix
+
+  publish:
+    needs: ci_build
+    permissions:
+      contents: write
+    uses: ./.github/workflows/Publish.yml
+    with:
+      tag: "actions-build-signed"
+      title: "HyPlayer GitHub Actions Signed Build"
+      intro: '> 这是 GitHub Actions 的自动编译, 并经过SignPath提供的证书进行签名。 内容可能不稳定,如非特别需要,请使用加入内测使用Canary 版本. 使用此版本出现的问题概不负责'
