@@ -8,7 +8,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Windows.Foundation;
-using Windows.UI;
 using Windows.UI.Text;
 using Windows.UI.Xaml;
 
@@ -16,9 +15,21 @@ namespace HyPlayer.LyricRenderer.Text;
 
 public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
 {
-    public LyricTextLayoutSnapshot CreateLayout(LyricTextLayoutRequest request)
+    public LyricTextLayoutSnapshot CreateLayout(LyricTextLayoutRequest request) =>
+        CreateLayoutCore(request, false, out _)!;
+
+    internal static (float Width, float Height, float StableWidth) Measure(LyricTextLayoutRequest request)
     {
-        var tokens = request.Tokens.Count > 0
+        CreateLayoutCore(request, true, out var size);
+        return size;
+    }
+
+    private static LyricTextLayoutSnapshot? CreateLayoutCore(LyricTextLayoutRequest request, bool measureOnly,
+        out (float Width, float Height, float StableWidth) size)
+    {
+        // Inferred tokens partition the existing strings. Measuring the same unbroken
+        // source needs no segmentation, timing arrays or transliteration slices.
+        var tokens = measureOnly || request.Tokens.Count > 0
             ? request.Tokens
             : request.Context.Settings.Focused.InferWords
                 ? InferredLyricWordTokenizer.Infer(
@@ -34,256 +45,176 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
             FontWeights.SemiBold,
             CanvasWordWrapping.WholeWord);
 
-        var hasTokenTransliteration = tokens.Any(t => !string.IsNullOrEmpty(t.Transliteration));
+        var hasTokenTransliteration = request.Context.EnableTransliteration &&
+            tokens.Any(static t => !string.IsNullOrEmpty(t.Transliteration));
         var transliterationActual = hasTokenTransliteration
             ? string.Join("", tokens.Select(t => t.Transliteration ?? string.Empty))
             : request.Transliteration;
 
+        CanvasTextLayout? textLayout = null;
         CanvasTextLayout? transliterationLayout = null;
         CanvasTextLayout? translationLayout = null;
-        var additionalHeight = 0.0f;
-        var requestedWidth = Math.Clamp(request.Context.ItemWidth - request.TextPadding, 0, int.MaxValue);
-
-        if ((!string.IsNullOrWhiteSpace(transliterationActual) || !string.IsNullOrWhiteSpace(request.Translation) || hasTokenTransliteration) &&
-            !string.IsNullOrWhiteSpace(transliterationActual) &&
-            request.Context.EnableTransliteration)
+        try
         {
-            using var transliterationFormat = CreateTextFormat(
-                request.TransliterationFontSize,
-                request.Alignment,
-                request.FontFamily,
-                FontWeights.Normal,
-                CanvasWordWrapping.Wrap);
-            transliterationLayout = new CanvasTextLayout(
-                request.Session,
-                transliterationActual,
-                transliterationFormat,
-                requestedWidth,
-                request.CanvasHeight);
-            additionalHeight += 10;
-        }
+            var additionalHeight = 0.0f;
+            var requestedWidth = Math.Clamp(request.Context.ItemWidth - request.TextPadding, 0, int.MaxValue);
 
-        if (!string.IsNullOrWhiteSpace(request.Translation) && request.Context.EnableTranslation)
-        {
-            using var translationFormat = CreateTextFormat(
-                request.TranslationFontSize,
-                request.Alignment,
-                request.FontFamily,
-                FontWeights.Normal,
-                CanvasWordWrapping.Wrap);
-            translationLayout = new CanvasTextLayout(
-                request.Session,
-                request.Translation.TrimEnd(),
-                translationFormat,
-                Math.Clamp(request.Context.ItemWidth - request.TextPadding, 10, int.MaxValue),
-                request.CanvasHeight);
-        }
-
-        additionalHeight += (float)(transliterationLayout?.LayoutBounds.Height ?? 0f);
-        additionalHeight += (float)(translationLayout?.LayoutBounds.Height ?? 0f);
-
-        var actualText = tokens.Count > 0
-            ? string.Join("", tokens.Select(t => t.Text))
-            : request.Text;
-        var wrappedText = WrapText(request.Session, actualText, textFormat, requestedWidth, request.CanvasHeight,
-            out var wrapped, out var measuredWidth);
-        var textLayout = new CanvasTextLayout(request.Session, wrappedText, textFormat, requestedWidth, request.CanvasHeight);
-        var stableMinimumWidth = wrapped || textLayout.LineCount != 1 ||
-                                 translationLayout is { LineCount: not 1 } ||
-                                 transliterationLayout is { LineCount: not 1 }
-            ? float.PositiveInfinity
-            : MathF.Ceiling((float)Math.Max(
-                Math.Max(measuredWidth, textLayout.LayoutBounds.Width),
-                Math.Max(translationLayout?.LayoutBounds.Width ?? 0, transliterationLayout?.LayoutBounds.Width ?? 0))) +
-              StableWidthSlack;
-        var lyricSourceIndexMap = CreateSourceIndexMap(wrappedText, actualText);
-        var lyricTokenIndexMap = CreateTokenIndexMap(tokens, t => t.Text);
-        var transliterationSourceIndexMap = transliterationActual is not null
-            ? CreateSourceIndexMap(transliterationActual, transliterationActual)
-            : [];
-        var transliterationTokenIndexMap = hasTokenTransliteration
-            ? CreateTokenIndexMap(tokens, t => t.Transliteration ?? string.Empty)
-            : [];
-        var inferredTransliterationTokens = InferredLyricWordTokenizer.Infer(
-            transliterationActual ?? string.Empty, null, request.LineStartTime, request.LineEndTime);
-        var inferredTranslationTokens = InferredLyricWordTokenizer.Infer(
-            request.Translation?.TrimEnd() ?? string.Empty, null, request.LineStartTime, request.LineEndTime);
-
-        var renderStartX = GetContentLeft(textLayout, transliterationLayout, translationLayout);
-        var renderEndX = GetContentRight(textLayout, transliterationLayout, translationLayout);
-        var drawOffsetX = -renderStartX + request.TextPadding;
-        var scalingCenterX = GetScalingCenterX(textLayout, renderStartX, request.TextPadding, request.Alignment);
-        var drawingOffsetY = request.LyricFontSize / 8f;
-        var renderingHeight = (float)textLayout.LayoutBounds.Height + drawingOffsetY + additionalHeight;
-        var renderingWidth = Math.Max(1, renderEndX - renderStartX + request.TextPadding * 2);
-        // 音译必须始终进入动态 Glyph 层，否则 WholeLine 模式会绕过目标选择和聚焦特效链。
-        var useDynamicTransliteration = transliterationLayout is not null;
-
-        var staticPersistCache = CreatePersistCache(request.Session, renderingWidth, renderingHeight, request.Context.Dpi, request.Context.Effects.CacheRenderTarget, out var staticSession);
-        var defaultTextPersistCache = CreatePersistCache(request.Session, renderingWidth, renderingHeight, request.Context.Dpi, request.Context.Effects.CacheRenderTarget, out var defaultTextSession);
-        ICanvasImage? defaultTransliterationPersistCache = null;
-        CanvasDrawingSession? transliterationSessionToDispose = null;
-        if (useDynamicTransliteration)
-        {
-            defaultTransliterationPersistCache = CreatePersistCache(
-                request.Session,
-                renderingWidth,
-                renderingHeight,
-                request.Context.Dpi,
-                request.Context.Effects.CacheRenderTarget,
-                out transliterationSessionToDispose);
-        }
-        ICanvasImage? defaultTranslationPersistCache = null;
-        CanvasDrawingSession? translationSessionToDispose = null;
-        if (translationLayout is not null)
-        {
-            defaultTranslationPersistCache = CreatePersistCache(
-                request.Session,
-                renderingWidth,
-                renderingHeight,
-                request.Context.Dpi,
-                request.Context.Effects.CacheRenderTarget,
-                out translationSessionToDispose);
-        }
-        var sizePixelRect = new Rect(0, 0, renderingWidth, renderingHeight);
-        float textRenderActualTop;
-        float translationRenderActualTop = 0;
-        float transliterationRenderTop = drawingOffsetY;
-        IReadOnlyList<LyricGlyphCluster> lyricGlyphClusters;
-        IReadOnlyList<LyricGlyphCluster> transliterationGlyphClusters = [];
-        IReadOnlyList<LyricGlyphCluster> translationGlyphClusters = [];
-
-        using (staticSession)
-        using (defaultTextSession)
-        using (transliterationSessionToDispose)
-        using (translationSessionToDispose)
-        {
-            staticSession.Clear(Colors.Transparent);
-            defaultTextSession.Clear(Colors.Transparent);
-            transliterationSessionToDispose?.Clear(Colors.Transparent);
-            translationSessionToDispose?.Clear(Colors.Transparent);
-            var actualTop = drawingOffsetY;
-
-            if (transliterationLayout is not null)
+            if (request.Context.EnableTransliteration && !string.IsNullOrWhiteSpace(transliterationActual))
             {
-                if (useDynamicTransliteration)
-                {
-                    transliterationSessionToDispose!.DrawTextLayout(transliterationLayout, drawOffsetX, actualTop, request.IdleColor);
-                }
-                else
-                {
-                    staticSession.DrawTextLayout(transliterationLayout, drawOffsetX, actualTop, request.IdleColor);
-                }
-
-                actualTop += (float)transliterationLayout.LayoutBounds.Height;
+                using var transliterationFormat = CreateTextFormat(
+                    request.TransliterationFontSize,
+                    request.Alignment,
+                    request.FontFamily,
+                    FontWeights.Normal,
+                    CanvasWordWrapping.Wrap);
+                transliterationLayout = new CanvasTextLayout(
+                    request.Session,
+                    transliterationActual,
+                    transliterationFormat,
+                    requestedWidth,
+                    request.CanvasHeight);
+                additionalHeight += 10;
             }
 
-            textRenderActualTop = actualTop;
-            defaultTextSession.DrawTextLayout(textLayout, drawOffsetX, 0, request.IdleColor);
-            actualTop += (float)textLayout.LayoutBounds.Height;
-
-            if (translationLayout is not null)
+            if (!string.IsNullOrWhiteSpace(request.Translation) && request.Context.EnableTranslation)
             {
-                translationRenderActualTop = actualTop;
-                translationSessionToDispose!.DrawTextLayout(translationLayout, drawOffsetX, 0, request.IdleColor);
-            }
-            if (translationLayout is not null)
-            {
-                var translationSource = request.Translation!.TrimEnd();
-                translationGlyphClusters = CollectGlyphClusters(
-                    translationSessionToDispose!,
-                    LyricTextLayer.Translation,
-                    translationLayout,
-                    drawOffsetX,
-                    translationRenderActualTop,
-                    CreateSourceIndexMap(translationSource, translationSource),
-                    [],
-                    request.Context.Dpi,
-                    0);
+                using var translationFormat = CreateTextFormat(
+                    request.TranslationFontSize,
+                    request.Alignment,
+                    request.FontFamily,
+                    FontWeights.Normal,
+                    CanvasWordWrapping.Wrap);
+                translationLayout = new CanvasTextLayout(
+                    request.Session,
+                    request.Translation.TrimEnd(),
+                    translationFormat,
+                    Math.Clamp(request.Context.ItemWidth - request.TextPadding, 10, int.MaxValue),
+                    request.CanvasHeight);
             }
 
-            lyricGlyphClusters = CollectGlyphClusters(
-                defaultTextSession,
-                LyricTextLayer.Lyric,
-                textLayout,
-                drawOffsetX,
-                textRenderActualTop,
-                lyricSourceIndexMap,
-                lyricTokenIndexMap,
-                request.Context.Dpi,
-                tokens.Count);
-            // Win2D may split a wrapped CJK run at a visual-line boundary and omit
-            // the token association for the last glyph in that run. Rebuild the
-            // association from the source UTF-16 range so the line reveal still
-            // includes the trailing glyph.
-            RepairTokenMappings(lyricGlyphClusters, tokens);
-            RetimeInferredTokens(tokens, lyricGlyphClusters, request.LineStartTime, request.LineEndTime);
-            if (useDynamicTransliteration)
+            var phoneticBounds = transliterationLayout?.LayoutBounds;
+            var translationBounds = translationLayout?.LayoutBounds;
+            additionalHeight += (float)(phoneticBounds?.Height ?? 0);
+            additionalHeight += (float)(translationBounds?.Height ?? 0);
+
+            var actualText = tokens.Count > 0
+                ? string.Join("", tokens.Select(t => t.Text))
+                : request.Text;
+            var wrappedText = WrapText(request.Session, actualText, textFormat, requestedWidth, request.CanvasHeight,
+                out var wrapped, out var measuredWidth);
+            textLayout = new CanvasTextLayout(request.Session, wrappedText, textFormat, requestedWidth, request.CanvasHeight);
+            var bounds = textLayout.LayoutBounds;
+            var stableMinimumWidth = wrapped || textLayout.LineCount != 1 ||
+                                     translationLayout is { LineCount: not 1 } ||
+                                     transliterationLayout is { LineCount: not 1 }
+                ? float.PositiveInfinity
+                : MathF.Ceiling((float)Math.Max(
+                    Math.Max(measuredWidth, bounds.Width),
+                    Math.Max(translationBounds?.Width ?? 0, phoneticBounds?.Width ?? 0))) +
+                  StableWidthSlack;
+            var renderStartX = (float)Math.Min(bounds.Left,
+                Math.Min(phoneticBounds?.Left ?? bounds.Left, translationBounds?.Left ?? bounds.Left));
+            var renderEndX = (float)Math.Max(Math.Max(0, bounds.Right),
+                Math.Max(phoneticBounds?.Right ?? 0, translationBounds?.Right ?? 0));
+            var drawOffsetX = -renderStartX + request.TextPadding;
+            var scalingCenterX = GetScalingCenterX(bounds, renderStartX, request.TextPadding, request.Alignment);
+            var drawingOffsetY = request.LyricFontSize / 8f;
+            var renderingHeight = (float)bounds.Height + drawingOffsetY + additionalHeight;
+            var renderingWidth = Math.Max(1, renderEndX - renderStartX + request.TextPadding * 2);
+            size = (renderingWidth, renderingHeight, stableMinimumWidth);
+            if (measureOnly) return null;
+
+            var textRenderActualTop = drawingOffsetY + (float)(phoneticBounds?.Height ?? 0);
+            var translationRenderActualTop = translationLayout is null
+                ? 0 : textRenderActualTop + (float)bounds.Height;
+
+            var snapshot = new LyricTextLayoutSnapshot
             {
-                transliterationGlyphClusters = CollectGlyphClusters(
-                    transliterationSessionToDispose!,
-                    LyricTextLayer.Transliteration,
-                    transliterationLayout!,
-                    drawOffsetX,
-                    transliterationRenderTop,
-                    transliterationSourceIndexMap,
-                    transliterationTokenIndexMap,
-                    request.Context.Dpi,
-                    tokens.Count,
-                    proportionalTokenWeights: !hasTokenTransliteration
-                        ? CreateTokenGlyphWeights(lyricGlyphClusters, tokens.Count)
-                        : null);
-            }
-            RetimeInferredTokens(inferredTransliterationTokens, transliterationGlyphClusters,
-                request.LineStartTime, request.LineEndTime);
-            RetimeInferredTokens(inferredTranslationTokens, translationGlyphClusters,
-                request.LineStartTime, request.LineEndTime);
-            MapInferredTokenClusters(inferredTransliterationTokens, transliterationGlyphClusters);
-            MapInferredTokenClusters(inferredTranslationTokens, translationGlyphClusters);
+                Text = actualText,
+                Tokens = tokens.ToArray(),
+                HasRealWords = tokens.Any(token => !token.IsInferred),
+                TextLayout = textLayout,
+                TranslationLayout = translationLayout,
+                TransliterationLayout = transliterationLayout,
+                CacheRenderTarget = request.Context.Effects.CacheRenderTarget,
+                TextParameters = request.Context.TextParameters,
+                RasterDpi = request.Context.Dpi,
+                DrawOffsetX = drawOffsetX,
+                SizePixelRect = new Rect(0, 0, renderingWidth, renderingHeight),
+                TextRenderActualTop = textRenderActualTop,
+                TranslationRenderActualTop = translationRenderActualTop,
+                DrawingOffsetY = drawingOffsetY,
+                RenderingWidth = renderingWidth,
+                RenderingHeight = renderingHeight,
+                ScalingCenterX = scalingCenterX,
+                StableMinimumWidth = stableMinimumWidth,
+                IdleColor = request.IdleColor,
+                FocusingColor = request.FocusingColor,
+            };
+            snapshot.InitializeTiming(request.LineStartTime, request.LineEndTime, wrappedText,
+                transliterationActual, hasTokenTransliteration);
+            if (!request.DeferAnimation) snapshot.EnsureAnimationPlan(request.Session);
+            snapshot.PrepareLayerImages(request.Session);
+            // Transfer ownership only after both shaping and recording have succeeded.
+            textLayout = translationLayout = transliterationLayout = null;
+            return snapshot;
         }
-
-        var snapshot = new LyricTextLayoutSnapshot
+        finally
         {
-            Text = actualText,
-            Tokens = tokens.ToArray(),
-            TokenStartTimes = CreateTokenStartTimes(tokens),
-            TokenStartTimesAreSorted = AreTokenStartTimesSorted(tokens),
-            TokenSourceStarts = CreateTokenSourceStarts(tokens, static token => token.Text),
-            TransliterationSourceStarts = CreateTokenSourceStarts(tokens,
-                static token => token.Transliteration ?? string.Empty),
-            HasRealWords = tokens.Any(token => !token.IsInferred),
-            InferredTransliterationTokens = inferredTransliterationTokens,
-            InferredTranslationTokens = inferredTranslationTokens,
-            TextLayout = textLayout,
-            TranslationLayout = translationLayout,
-            TransliterationLayout = transliterationLayout,
-            StaticPersistCache = staticPersistCache,
-            DefaultTextPersistCache = defaultTextPersistCache,
-            DefaultTransliterationPersistCache = defaultTransliterationPersistCache,
-            DefaultTranslationPersistCache = defaultTranslationPersistCache,
-            HasStaticContent = transliterationLayout is not null && !useDynamicTransliteration,
-            LayoutDrawOffsetX = request.Context.Effects.CacheRenderTarget ? null : drawOffsetX,
-            SizePixelRect = sizePixelRect,
-            TextRenderActualTop = textRenderActualTop,
-            TranslationRenderActualTop = translationRenderActualTop,
-            DrawingOffsetY = drawingOffsetY,
-            RenderingWidth = renderingWidth,
-            RenderingHeight = renderingHeight,
-            ScalingCenterX = scalingCenterX,
-            StableMinimumWidth = stableMinimumWidth,
-            IdleColor = request.IdleColor,
-            FocusingColor = request.FocusingColor,
-            LyricGlyphClusters = lyricGlyphClusters,
-            TransliterationGlyphClusters = transliterationGlyphClusters,
-            TranslationGlyphClusters = translationGlyphClusters
-        };
-        snapshot.PrepareDirectDrawing(request.LineStartTime, request.LineEndTime);
-        return snapshot;
+            textLayout?.Dispose();
+            translationLayout?.Dispose();
+            transliterationLayout?.Dispose();
+        }
     }
 
+    internal static (IReadOnlyList<LyricGlyphCluster> Main, IReadOnlyList<LyricGlyphCluster> Phonetic)
+        PrepareAnimatedLayers(CanvasDrawingSession session, LyricTextLayoutSnapshot layout,
+            string wrappedText, string? transliterationActual, bool hasTokenTransliteration)
+    {
+        var tokens = layout.Tokens;
+        // Glyph bounds depend on both DPI and transform. Measure in local coordinates
+        // at the layer DPI, borrowing the host session only when the DPI matches.
+        var bitmap = layout.CacheRenderTarget;
+        var needsScratch = session.Dpi != (bitmap ? layout.RasterDpi : 96);
+        using var commands = needsScratch && !bitmap ? new CanvasCommandList(session) : null;
+        using var target = needsScratch && bitmap
+            ? new CanvasRenderTarget(session, 1, 1, layout.RasterDpi) : null;
+        using var scratch = commands?.CreateDrawingSession() ?? target?.CreateDrawingSession();
+        var measurement = scratch ?? session;
+        var original = measurement.Transform;
+        try
+        {
+            if (!original.IsIdentity) measurement.Transform = System.Numerics.Matrix3x2.Identity;
+            // Only the main text and transliteration are animated. Translation is drawn as
+            // a single layout, so it needs neither a glyph plan nor synthetic word timing.
+            var lyricGlyphClusters = CollectGlyphClusters(
+                measurement, LyricTextLayer.Lyric, layout.TextLayout, layout.DrawOffsetX, layout.TextRenderActualTop,
+                CreateSourceIndexMap(wrappedText, layout.Text), CreateTokenIndexMap(tokens, static t => t.Text),
+                layout.RasterDpi, tokens.Count);
+            // Win2D can omit the last token association in a wrapped CJK run.
+            RepairTokenMappings(lyricGlyphClusters, tokens, layout.StartTimeMs, layout.EndTimeMs);
 
+            IReadOnlyList<LyricGlyphCluster> transliterationGlyphClusters = [];
+            if (layout.TransliterationLayout is not null)
+            {
+                var sourceMap = CreateSourceIndexMap(transliterationActual!, transliterationActual!);
+                var tokenMap = hasTokenTransliteration
+                    ? CreateTokenIndexMap(tokens, static t => t.Transliteration ?? string.Empty)
+                    : [];
+                transliterationGlyphClusters = CollectGlyphClusters(
+                    measurement, LyricTextLayer.Transliteration, layout.TransliterationLayout, layout.DrawOffsetX, layout.DrawingOffsetY,
+                    sourceMap, tokenMap, layout.RasterDpi, tokens.Count,
+                    proportionalTokenWeights: hasTokenTransliteration ? null : CreateTokenGlyphWeights(lyricGlyphClusters, tokens.Count));
+            }
+            return (lyricGlyphClusters, transliterationGlyphClusters);
+        }
+        finally
+        {
+            if (!original.IsIdentity) measurement.Transform = original;
+        }
+    }
 
-    private static long[] CreateTokenStartTimes(IReadOnlyList<LyricTextToken> tokens)
+    internal static long[] CreateTokenStartTimes(IReadOnlyList<LyricTextToken> tokens)
     {
         var result = new long[tokens.Count];
         for (var index = 0; index < tokens.Count; index++) result[index] = tokens[index].StartTime;
@@ -297,7 +228,7 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         return true;
     }
 
-    private static int[] CreateTokenSourceStarts(
+    internal static int[] CreateTokenSourceStarts(
         IReadOnlyList<LyricTextToken> tokens,
         Func<LyricTextToken, string> textSelector)
     {
@@ -311,26 +242,18 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         return result;
     }
 
-    private static void RetimeInferredTokens(
-        IReadOnlyList<LyricTextToken> tokens,
-        IReadOnlyList<LyricGlyphCluster> lyricClusters,
-        long lineStartTime,
-        long lineEndTime)
+    private static void RetimeInferredTokens(IReadOnlyList<LyricTextToken> tokens, int[] glyphWeights,
+        long lineStartTime, long lineEndTime)
     {
-        if (tokens.Count == 0 || tokens.Any(token => !token.IsInferred)) return;
-
-        var glyphCounts = new int[tokens.Count];
-        var sourceStart = 0;
-        for (var tokenIndex = 0; tokenIndex < tokens.Count; tokenIndex++)
+        var totalGlyphCount = 0;
+        var overlaps = 0;
+        for (var i = 0; i < glyphWeights.Length; i++)
         {
-            var sourceEnd = sourceStart + tokens[tokenIndex].Text.Length;
-            glyphCounts[tokenIndex] = lyricClusters.Count(cluster =>
-                cluster.SourceStart >= 0 && cluster.SourceEnd > sourceStart && cluster.SourceStart < sourceEnd);
-            sourceStart = sourceEnd;
+            overlaps += glyphWeights[i];
+            glyphWeights[i] = Math.Max(1, overlaps);
+            totalGlyphCount += glyphWeights[i];
         }
 
-        var glyphWeights = glyphCounts.Select(count => Math.Max(1, count)).ToArray();
-        var totalGlyphCount = Math.Max(1, glyphWeights.Sum());
         var lineDuration = Math.Max(0, lineEndTime - lineStartTime);
         var elapsedGlyphCount = 0;
         for (var index = 0; index < tokens.Count; index++)
@@ -346,41 +269,12 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         }
     }
 
-    private static void MapInferredTokenClusters(
-        IReadOnlyList<LyricTextToken> tokens,
-        IReadOnlyList<LyricGlyphCluster> clusters)
+    internal static void RepairTokenMappings(
+        IReadOnlyList<LyricGlyphCluster> clusters, IReadOnlyList<LyricTextToken> tokens,
+        long lineStartTime, long lineEndTime)
     {
-        var sourceStart = 0;
-        for (var tokenIndex = 0; tokenIndex < tokens.Count; tokenIndex++)
-        {
-            var sourceEnd = sourceStart + tokens[tokenIndex].Text.Length;
-            var tokenClusterCount = 0;
-            for (var clusterIndex = 0; clusterIndex < clusters.Count; clusterIndex++)
-            {
-                var cluster = clusters[clusterIndex];
-                if (cluster.SourceStart >= 0 && cluster.SourceEnd > sourceStart && cluster.SourceStart < sourceEnd)
-                    tokenClusterCount++;
-            }
-
-            var tokenClusterIndex = 0;
-            for (var clusterIndex = 0; clusterIndex < clusters.Count; clusterIndex++)
-            {
-                var cluster = clusters[clusterIndex];
-                if (cluster.SourceStart < 0 || cluster.SourceEnd <= sourceStart || cluster.SourceStart >= sourceEnd)
-                    continue;
-                cluster.InferredTokenIndex = tokenIndex;
-                cluster.InferredTokenClusterIndex = tokenClusterIndex++;
-                cluster.InferredTokenClusterCount = Math.Max(1, tokenClusterCount);
-            }
-            sourceStart = sourceEnd;
-        }
-    }
-
-    private static void RepairTokenMappings(
-        IReadOnlyList<LyricGlyphCluster> clusters,
-        IReadOnlyList<LyricTextToken> tokens)
-    {
-        if (clusters.Count == 0 || tokens.Count == 0) return;
+        if (tokens.Count == 0) return;
+        var weights = tokens.Any(static token => !token.IsInferred) ? null : new int[tokens.Count];
 
         var tokenStarts = new int[tokens.Count + 1];
         var sourcePosition = 0;
@@ -402,8 +296,17 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
             {
                 cluster.TokenStartIndex = first;
                 cluster.TokenEndIndexExclusive = end;
+                if (weights is not null)
+                {
+                    // Add one to every token touched by this cluster. A ligature may span
+                    // several tokens and the visual order need not match source order.
+                    weights[first]++;
+                    if (end < weights.Length) weights[end]--;
+                }
             }
         }
+
+        if (weights is not null) RetimeInferredTokens(tokens, weights, lineStartTime, lineEndTime);
     }
 
     internal static (int First, int End) FindOverlappingTokens(
@@ -533,18 +436,14 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         if (proportionalTokenWeights is { Count: > 0 } && tokenCount > 0 && clusters.Length > 0)
         {
             // 整行音译没有逐 Word 映射时，按累计 GlyphUnit 比例映射正文时间轴。
-            var totalWeight = Math.Max(1, proportionalTokenWeights.Sum(weight => Math.Max(1, weight)));
+            var totalWeight = proportionalTokenWeights.Sum(static weight => Math.Max(1, weight));
+            var tokenIndex = 0;
+            var cumulative = Math.Max(1, proportionalTokenWeights[0]);
             for (var index = 0; index < clusters.Length; index++)
             {
                 var position = (index + 0.5f) * totalWeight / clusters.Length;
-                var cumulative = 0;
-                var tokenIndex = 0;
-                while (tokenIndex < tokenCount - 1)
-                {
-                    cumulative += Math.Max(1, proportionalTokenWeights[tokenIndex]);
-                    if (position < cumulative) break;
-                    tokenIndex++;
-                }
+                while (tokenIndex < tokenCount - 1 && position >= cumulative)
+                    cumulative += Math.Max(1, proportionalTokenWeights[++tokenIndex]);
                 clusters[index].TokenStartIndex = tokenIndex;
                 clusters[index].TokenEndIndexExclusive = tokenIndex + 1;
             }
@@ -566,37 +465,12 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         return weights;
     }
 
-    private static float GetContentLeft(params CanvasTextLayout?[] layouts)
-    {
-        var left = float.MaxValue;
-        for (var i = 0; i < layouts.Length; i++)
-        {
-            if (layouts[i] is null) continue;
-            left = Math.Min(left, (float)layouts[i]!.LayoutBounds.Left);
-        }
-
-        return left == float.MaxValue ? 0 : left;
-    }
-
-    private static float GetContentRight(params CanvasTextLayout?[] layouts)
-    {
-        var right = 0f;
-        for (var i = 0; i < layouts.Length; i++)
-        {
-            if (layouts[i] is null) continue;
-            right = Math.Max(right, (float)layouts[i]!.LayoutBounds.Right);
-        }
-
-        return right;
-    }
-
     private static float GetScalingCenterX(
-        CanvasTextLayout textLayout,
+        Rect bounds,
         float renderStartX,
         float textPadding,
         TextAlignment alignment)
     {
-        var bounds = textLayout.LayoutBounds;
         return alignment switch
         {
             TextAlignment.Center => (float)(bounds.Left + bounds.Width / 2) - renderStartX + textPadding,
@@ -656,25 +530,5 @@ public sealed class Win2DLyricTextLayouter : ILyricTextLayouter
         }
 
         return map;
-    }
-
-    private static ICanvasImage CreatePersistCache(
-        CanvasDrawingSession session,
-        float renderingWidth,
-        float renderingHeight,
-        float dpi,
-        bool cacheRenderTarget,
-        out CanvasDrawingSession drawingSession)
-    {
-        if (!cacheRenderTarget)
-        {
-            var commandList = new CanvasCommandList(session);
-            drawingSession = commandList.CreateDrawingSession();
-            return commandList;
-        }
-
-        var renderTarget = new CanvasRenderTarget(session, renderingWidth, renderingHeight, dpi);
-        drawingSession = renderTarget.CreateDrawingSession();
-        return renderTarget;
     }
 }

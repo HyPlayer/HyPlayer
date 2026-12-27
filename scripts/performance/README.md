@@ -1,5 +1,62 @@
 # Lyric performance probes
 
+## Lyric layout and layer residency
+
+Use `Measure-LyricResources.ps1 -BaselineAssembly <previous-managed-HyPlayer.dll>` in PowerShell 7
+from the repository root. Preserve the old managed assembly before rebuilding HyPlayer.slnx
+with Visual Studio MSBuild in Release x64. The default current path is the Release x64
+HyPlayer.Playback.Tests output. Both builds must have matching dependencies. The standalone
+probe uses the tests' Win2D host and needs Windows x64 and the .NET 10 SDK.
+
+The script runs five pairs of fresh processes in alternating order. Wait for builds and other
+GPU-heavy activity to finish first. Each process runs command lists and bitmap caching with
+both auxiliary layers on, then off. Each case warms 12 lines, then loads 120 synthetic lines
+at 800 × 600 DIP and 96 DPI by default. Use `-Dpi 144` to check 150% scaling. Half the lines
+have explicit word times. A large layout budget forces all
+lines through the first draw to measure total layout work. The app normally spreads that
+work over several frames.
+
+Each CSV records total layout submission time, thread allocations, the live managed heap
+delta after forced collections, and the byte size of the glyph draw struct. The timing
+blocks sample 120 steady frames, 40 seeks in 17-line strides, and 40 ordinary transitions.
+Each transition is sampled 20 ms after a boundary with an additional three untimed draws
+around it. Compare medians and tails across process pairs. Readback occurs outside the
+timed blocks. CPU submission time does not measure display latency.
+
+The image counts include only standalone text, translation and transliteration images.
+They exclude combined idle command lists. The pixel total sums only text layer render targets
+after the seek block. It excludes blur targets, other Win2D surfaces, and driver allocations.
+Neither this total nor the managed heap delta is a VRAM measurement.
+Raw outputs and environment data go under `artifacts/performance/lyric-resources` unless
+`-OutputDirectory` is supplied.
+
+## Lyric playback and glyph submission
+
+Use a saved managed assembly from the previous revision. Build the solution with
+Visual Studio MSBuild for Release x64, then run the playback probes in PowerShell 7.
+
+```powershell
+./scripts/performance/Measure-LyricResources.ps1 -BaselineAssembly $previousDll -Scenario Playback -Rounds 3
+./scripts/performance/Measure-LyricResources.ps1 -BaselineAssembly $previousDll -Scenario Paced -Rounds 3
+```
+
+Both cases use the built-in layouter with 600 synthetic lines, translation,
+transliteration, wrapping, mixed writing directions and default elastic scrolling.
+Playback warms 80 frames and measures six blocks of 240 frames without waiting.
+Paced warms 360 frames and measures three blocks of 240, sleeping for the remainder
+of each 16 ms interval. The clock advances by 16 ms per frame in both cases.
+The CSV includes managed bytes on the drawing thread, CPU submission percentiles,
+layout frame counts and a pixel digest for the last frame of each block. The script
+checks paired digests. Sleep and readback stay outside the measurement.
+
+The optional HyPlayer.LyricDrawing.dll is built from the app's Win2D headers
+when the corresponding x64 or ARM64 Visual C++ tools are installed. The script
+copies the current dependencies to both variants and records the DLL hash when
+present. A baseline that predates native submission ignores the DLL. To check
+fallback, run LyricSubmissionTests from a clean output directory built with
+`/p:EnableNativeLyricDrawing=false` or from a separate copy without the DLL.
+An old DLL in an incremental output directory can still be loaded.
+
 ## Expanded player memory
 
 Start HyPlayer Dev in compact mode with a track playing. Keep the window visible,

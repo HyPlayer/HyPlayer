@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using HyPlayer.LyricRenderer.Abstraction.Render;
+using HyPlayer.LyricRenderer.Text;
 using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Text;
 
 namespace HyPlayer.LyricRenderer.Abstraction;
 
@@ -180,6 +182,17 @@ public class RenderContext
     ///     DPI
     /// </summary>
     public float Dpi { get; set; } = 96f;
+
+    // Selected by the host, separately from serialized numeric settings.
+    internal LyricGlyphEffects GlyphEffects { get; set; } = LyricGlyphEffects.Default;
+
+    // Creating the default DirectWrite parameters implicitly on the first text draw
+    // of every command list is expensive. Share them across this view's own sessions.
+    private CanvasTextRenderingParameters? _textParameters;
+    internal CanvasTextRenderingParameters TextParameters => _textParameters ??=
+        new CanvasTextRenderingParameters(CanvasTextRenderingMode.Default, CanvasTextGridFit.Default);
+
+    internal GlyphRunBuffers GlyphBuffers { get; } = new();
 
     internal bool PerLineMotion { get; set; }
 

@@ -133,6 +133,7 @@ public abstract class RenderingLyricLine : IDisposable
     /// <summary>Draws a line directly; only spatial image effects record its content.</summary>
     public bool Render(CanvasDrawingSession session, LineRenderOffset offset, RenderContext context)
     {
+        PrepareVisual(session, context);
         LastFrameCommandListCount = 0;
         LastFrameUsedBlurCache = false;
         var settings = context.Settings.Line;
@@ -209,16 +210,7 @@ public abstract class RenderingLyricLine : IDisposable
                 {
                     recorded = new CanvasCommandList(session);
                     LastFrameCommandListCount = 1;
-                    var lineSession = recorded.CreateDrawingSession();
-                    try
-                    {
-                        result = RenderCore(lineSession, context);
-                    }
-                    finally
-                    {
-                        lineSession?.Dispose();
-                    }
-
+                    result = RecordContent(session, recorded, context);
                     content = recorded;
                 }
                 if (glow > 0.001f && settings.GlowRadius > 0)
@@ -465,6 +457,17 @@ public abstract class RenderingLyricLine : IDisposable
     {
         ReactionState = state;
     }
+    // Sample once per visible line, before selecting the cached or dynamic drawing path.
+    protected virtual void PrepareVisual(CanvasDrawingSession session, RenderContext context) { }
+
+    private protected virtual bool RecordContent(CanvasDrawingSession parent, CanvasCommandList recording,
+        RenderContext context)
+    {
+        using var drawing = recording.CreateDrawingSession();
+        if (IsTextLine) drawing.TextRenderingParameters = context.TextParameters;
+        return RenderCore(drawing, context);
+    }
+
     protected abstract bool RenderCore(CanvasDrawingSession session, RenderContext context);
 
     protected virtual bool HasContent(RenderContext context) => true;
@@ -494,12 +497,18 @@ public abstract class RenderingLyricLine : IDisposable
 
     public void OnKeyFrame(CanvasDrawingSession session, RenderContext context)
     {
-        IsActive = context.CurrentKeyframe >= StartTime && context.CurrentKeyframe < EndTime;
-        IsStarted = context.CurrentKeyframe >= StartTime;
-        IsFinished = context.CurrentKeyframe >= EndTime;
-        Hidden = HiddenOnBlur && !IsActive;
+        UpdateTime(context.CurrentKeyframe);
         OnKeyFrameCore(session, context);
     }
+
+    internal void UpdateTime(long time)
+    {
+        IsStarted = time >= StartTime;
+        IsFinished = time >= EndTime;
+        IsActive = IsStarted && !IsFinished;
+        Hidden = HiddenOnBlur && !IsActive;
+    }
+
     protected virtual void OnKeyFrameCore(CanvasDrawingSession session, RenderContext context)
     {
 

@@ -1,5 +1,6 @@
 #nullable enable
 using HyPlayer.LyricRenderer.Abstraction;
+using HyPlayer.LyricRenderer.Native;
 using HyPlayer.UI.Effects;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Brushes;
@@ -21,10 +22,12 @@ public sealed class FocusedLyricTextRenderer : IDisposable
     private CanvasLinearGradientBrush? _pending;
     private LyricTextLayoutSnapshot? _brushLayout;
     private Color _solidColor;
+    private Color _focusColor;
     private float _rampStart = float.NaN;
     private float _rampEnd = float.NaN;
-    private Dictionary<int, EmphasisGlow>? _emphasisGlows;
-    private Dictionary<long, CanvasGlyph[]>? _mergedGlyphs;
+    private Dictionary<LyricGlyphCluster, GlyphGlow>? _glows;
+    private GlyphRunBuffers? _buffers;
+    private int _runGlyphCount;
     private LyricGlyphCluster? _runFirst;
     private LyricGlyphCluster? _runLast;
     private int _runLength;
@@ -33,31 +36,34 @@ public sealed class FocusedLyricTextRenderer : IDisposable
 
     internal int LastFrameGlyphRunCount { get; private set; }
 
-    private readonly record struct EmphasisGlow(ShadowEffect Effect, CanvasCommandList Glyphs);
+    private readonly record struct GlyphGlow(ShadowEffect Effect, CanvasCommandList Glyphs);
 
     /// <summary>Draws all three text layers. Translation remains independent of the scan.</summary>
-    public void Render(CanvasDrawingSession session, LyricTextLayoutSnapshot layout, RenderContext context)
+    public void Render(CanvasDrawingSession session, LyricTextLayoutSnapshot layout, RenderContext context) =>
+        Render(session, layout, context, layout.FocusingColor);
+
+    internal void Render(GlyphTarget session, LyricTextLayoutSnapshot layout, RenderContext context,
+        Color focusColor)
     {
-        EnsureBrushes(session, layout);
+        EnsureBrushes(session.Resources, layout, focusColor);
         LastFrameGlyphRunCount = 0;
-        if (layout.HasStaticContent) session.DrawImage(layout.StaticPersistCache, 0, 0, layout.SizePixelRect, 1);
-        var settings = context.Settings.Focused;
-        DrawLayer(session, layout, layout.LyricGlyphClusters, layout.LyricVisualLines, context.PreciseLyricTime,
-            settings, false, context.Effects.TransliterationScanning);
+        if (layout.HasStaticContent) session.DrawImage(layout.StaticPersistCache, 0, 0, layout.SizePixelRect);
+        DrawLayer(session, layout, context, LyricTextLayer.Lyric);
         if (context.EnableTransliteration)
-            DrawLayer(session, layout, layout.TransliterationGlyphClusters, layout.TransliterationVisualLines,
-                context.PreciseLyricTime, settings, true, context.Effects.TransliterationScanning);
-        if (context.EnableTranslation && layout.DefaultTranslationPersistCache is not null)
-            session.DrawImage(layout.DefaultTranslationPersistCache, 0, layout.TranslationRenderActualTop, layout.SizePixelRect, 1);
+            DrawLayer(session, layout, context, LyricTextLayer.Transliteration);
+        if (context.EnableTranslation && layout.TranslationLayout is not null)
+            session.DrawImage(layout.GetLayerImage(session.Resources, LyricTextLayer.Translation), 0,
+                layout.TranslationRenderActualTop, layout.SizePixelRect);
     }
 
-    private void EnsureBrushes(CanvasDrawingSession session, LyricTextLayoutSnapshot layout)
+    private void EnsureBrushes(CanvasDrawingSession session, LyricTextLayoutSnapshot layout, Color focusColor)
     {
-        if (ReferenceEquals(layout, _brushLayout)) return;
+        if (ReferenceEquals(layout, _brushLayout) && focusColor == _focusColor) return;
         Dispose();
+        _focusColor = focusColor;
         _solid = new CanvasSolidColorBrush(session, layout.IdleColor);
         _solidColor = layout.IdleColor;
-        _highlight = CreateGradient(session, layout.FocusingColor, true);
+        _highlight = CreateGradient(session, _focusColor, true);
         _pending = CreateGradient(session, layout.IdleColor, false);
         _brushLayout = layout;
     }
@@ -74,158 +80,112 @@ public sealed class FocusedLyricTextRenderer : IDisposable
         ]);
     }
 
-    private void DrawLayer(CanvasDrawingSession session, LyricTextLayoutSnapshot layout,
-        IReadOnlyList<LyricGlyphCluster> clusters, DirectLyricVisualLine[] lines, double time,
-        FocusedTextSettings settings, bool transliteration, bool scanTransliteration)
+    private void DrawLayer(GlyphTarget session, LyricTextLayoutSnapshot layout, RenderContext context,
+        LyricTextLayer layer, float? tailFocus = null)
     {
-        var useWords = layout.HasRealWords || settings.UntimedHighlight == UntimedHighlightMode.InferWords;
-        var wholeLine = transliteration && (settings.Transliteration == TransliterationProgressMode.WholeLine || !scanTransliteration);
-        var emphasis = transliteration || !settings.LongNoteEmphasis ? null : layout.Emphasis;
-        var baseTransform = session.Transform;
-        var transformed = false;
+        _buffers = context.GlyphBuffers;
+        var main = layer == LyricTextLayer.Lyric;
+        var clusters = main ? layout.LyricGlyphClusters : layout.TransliterationGlyphClusters;
+        var lines = main ? layout.LyricVisualLines : layout.TransliterationVisualLines;
+        var animation = new LyricGlyphAnimation(layout, context, layer, tailFocus);
+        var feather = context.Settings.Focused.FeatherDip;
+        var baseTransform = session.BaseTransform;
         foreach (var line in lines)
         {
-            var timeline = line.Timeline;
-            var sampleTime = AdjustLineRevealTime(time, timeline.StartTimeMs, timeline.EndTimeMs, settings.RevealTimeOffsetMs);
-            var sample = timeline.SampleSmooth(sampleTime);
+            var sweep = animation.SampleLine(line);
             for (var index = line.Start; index < line.End; index++)
             {
-                if (transformed)
-                {
-                    FlushSolid(session);
-                    session.Transform = baseTransform;
-                    transformed = false;
-                }
                 var cluster = clusters[index];
-                var tokenIndex = cluster.TokenStartIndex;
-                var token = (uint)tokenIndex < (uint)layout.Tokens.Count ? layout.Tokens[tokenIndex] : null;
-                var lift = transliteration ? 0 : CalculateLift(cluster, token, layout, time, settings);
-                var origin = cluster.BaseState.Origin - new Vector2(0, lift);
-                if (emphasis is not null && emphasis.TrySample(index, time, cluster.BaseState.FontSize, out var emphasized))
-                {
-                    FlushSolid(session);
-                    session.Transform = CreateEmphasisTransform(cluster, emphasized) * baseTransform;
-                    transformed = true;
-                    DrawEmphasisGlow(session, index, cluster, layout.FocusingColor, emphasized, lift);
-                }
-                if (wholeLine || !useWords || token is null)
-                {
-                    DrawSolid(session, cluster, origin, wholeLine || settings.UntimedHighlight == UntimedHighlightMode.WholeLine
-                        ? layout.FocusingColor : layout.IdleColor);
-                    continue;
-                }
-                if (settings.RevealMode != HighlightRevealMode.RectangleClip)
-                {
-                    var progress = GetRevealWordProgress(time, token.StartTime, token.EndTime, settings.RevealTimeOffsetMs);
-                    progress = FocusedTextProgress.GetRevealProgress(settings.RevealMode, progress,
-                        cluster.TokenClusterIndex, cluster.TokenClusterCount);
-                    if (progress <= 0 || progress >= 1)
-                    {
-                        DrawSolid(session, cluster, origin, progress <= 0 ? layout.IdleColor : layout.FocusingColor);
-                        continue;
-                    }
+                var pose = animation.Sample(cluster, out var paint);
+                if (pose.Opacity <= 0) continue;
 
-                    FlushSolid(session);
-                    LastFrameGlyphRunCount += 2;
-                    SetSolidColor(layout.IdleColor);
-                    _solid!.Opacity = 1 - progress;
-                    DrawGlyphRun(session, cluster.BaseState, origin, _solid);
-                    SetSolidColor(layout.FocusingColor);
-                    _solid.Opacity = progress;
-                    DrawGlyphRun(session, cluster.BaseState, origin, _solid);
-                    _solid.Opacity = 1;
+                // Baseline shifts stay on the direct, batchable path. All other local effects
+                // share one transform and (only for fractional opacity) one opacity layer.
+                var origin = cluster.BaseState.Origin - new Vector2(0, pose.Lift);
+                if (pose.Transform.IsIdentity && !pose.HasGlow && pose.Opacity >= 1)
+                {
+                    PaintGlyph(session, cluster, origin, layout, paint, sweep, feather);
                     continue;
                 }
-                var left = timeline.Left;
-                var right = timeline.Right;
-                var boundary = sample.Position;
-                var rtl = timeline.IsRightToLeft;
-                var progressOnLine = sample.Progress;
-                if (!timeline.IsSpatiallyMonotone)
+
+                FlushSolid(session);
+                try
                 {
-                    var span = timeline.Spans[line.SpanIndexes[index - line.Start]];
-                    var spanSample = timeline.SampleSpan(span, sampleTime);
-                    boundary = spanSample.Position;
-                    progressOnLine = spanSample.Progress;
-                    rtl = span.Trailing < span.Leading;
-                    left = Math.Min(span.Leading, span.Trailing);
-                    right = Math.Max(span.Leading, span.Trailing);
+                    session.SetTransform(pose.Transform * baseTransform);
+                    using var fade = pose.Opacity < 1 ? session.PushLayer(pose.Opacity) : default;
+                    if (pose.HasGlow) DrawGlyphGlow(session, cluster, pose);
+                    PaintGlyph(session, cluster, origin, layout, paint, sweep, feather);
+                    FlushSolid(session);
                 }
-                DrawReveal(session, cluster, origin, layout, boundary, progressOnLine,
-                    rtl, left, right, settings.FeatherDip);
+                finally
+                {
+                    session.SetTransform(baseTransform);
+                }
             }
         }
         FlushSolid(session);
-        if (transformed) session.Transform = baseTransform;
     }
 
-    internal static bool HasActiveEmphasis(LyricTextLayoutSnapshot layout, RenderContext context) =>
-        context.Settings.Focused.LongNoteEmphasis && layout.Emphasis?.IsActiveAt(context.CurrentLyricTime) == true;
-
-    internal void RenderTail(CanvasDrawingSession session, LyricTextLayoutSnapshot layout, RenderContext context, float focus)
+    private void PaintGlyph(GlyphTarget session, LyricGlyphCluster cluster, Vector2 origin,
+        LyricTextLayoutSnapshot layout, LyricGlyphPaint paint, in LyricGlyphAnimation.LineSweep sweep, float feather)
     {
-        EnsureBrushes(session, layout);
+        switch (paint.Fill)
+        {
+            case LyricGlyphFill.Sweep:
+                var edge = sweep.At(cluster.LayerClusterIndex);
+                DrawReveal(session, cluster, origin, layout, edge.Boundary, edge.Progress,
+                    edge.RightToLeft, edge.Left, edge.Right, feather);
+                break;
+            case LyricGlyphFill.Blend:
+                DrawSolid(session, cluster, origin, Blend(layout.IdleColor, _focusColor, paint.Highlight));
+                break;
+            case LyricGlyphFill.CrossFade:
+                DrawHighlight(session, cluster, origin, layout, paint.Highlight);
+                break;
+        }
+    }
+
+    private void DrawHighlight(GlyphTarget session, LyricGlyphCluster cluster, Vector2 origin,
+        LyricTextLayoutSnapshot layout, float progress)
+    {
+        if (progress <= 0 || progress >= 1)
+        {
+            DrawSolid(session, cluster, origin, progress <= 0 ? layout.IdleColor : _focusColor);
+            return;
+        }
+
+        FlushSolid(session);
+        LastFrameGlyphRunCount += 2;
+        try
+        {
+            SetSolidColor(layout.IdleColor);
+            _solid!.Opacity = 1 - progress;
+            DrawGlyphRun(session, cluster.BaseState, origin, _solid);
+            SetSolidColor(_focusColor);
+            _solid.Opacity = progress;
+            DrawGlyphRun(session, cluster.BaseState, origin, _solid);
+        }
+        finally
+        {
+            _solid!.Opacity = 1;
+        }
+    }
+
+    internal void RenderTail(GlyphTarget session, LyricTextLayoutSnapshot layout, RenderContext context,
+        float focus, Color focusColor)
+    {
+        EnsureBrushes(session.Resources, layout, focusColor);
         LastFrameGlyphRunCount = 0;
-        if (layout.HasStaticContent) session.DrawImage(layout.StaticPersistCache, 0, 0, layout.SizePixelRect, 1);
-        var settings = context.Settings.Focused;
-        var time = context.PreciseLyricTime;
+        if (layout.HasStaticContent) session.DrawImage(layout.StaticPersistCache, 0, 0, layout.SizePixelRect);
         focus = focus > 0.001f ? Math.Min(focus, 1) : 0;
         if (focus > 0 && context.EnableTransliteration && layout.TransliterationGlyphClusters.Count > 0)
-            DrawTailLayer(session, layout, layout.TransliterationGlyphClusters, time, settings, true,
-                context.Effects.TransliterationScanning, focus);
-        else if (layout.DefaultTransliterationPersistCache is not null)
-            session.DrawImage(layout.DefaultTransliterationPersistCache, 0, 0, layout.SizePixelRect, 1);
-        DrawTailLayer(session, layout, layout.LyricGlyphClusters, time, settings, false,
-            context.Effects.TransliterationScanning, focus);
-        if (layout.DefaultTranslationPersistCache is not null)
-            session.DrawImage(layout.DefaultTranslationPersistCache, 0, layout.TranslationRenderActualTop, layout.SizePixelRect, 1);
-    }
-
-    private void DrawTailLayer(CanvasDrawingSession session, LyricTextLayoutSnapshot layout,
-        IReadOnlyList<LyricGlyphCluster> clusters, double time, FocusedTextSettings settings, bool transliteration,
-        bool scanTransliteration, float focus)
-    {
-        var useWords = layout.HasRealWords || settings.UntimedHighlight == UntimedHighlightMode.InferWords;
-        var wholeLine = transliteration && (settings.Transliteration == TransliterationProgressMode.WholeLine || !scanTransliteration);
-        var emphasis = transliteration || !settings.LongNoteEmphasis ? null : layout.Emphasis;
-        var baseTransform = session.Transform;
-        for (var index = 0; index < clusters.Count; index++)
-        {
-            var cluster = clusters[index];
-            var origin = cluster.BaseState.Origin;
-            var color = layout.IdleColor;
-            var lift = 0f;
-            if (focus > 0)
-            {
-                var tokenIndex = cluster.TokenStartIndex;
-                var token = (uint)tokenIndex < (uint)layout.Tokens.Count ? layout.Tokens[tokenIndex] : null;
-                float highlight;
-                if (wholeLine || !useWords || token is null)
-                    highlight = wholeLine || settings.UntimedHighlight == UntimedHighlightMode.WholeLine ? 1 : 0;
-                else
-                    highlight = FocusedTextProgress.GetRevealProgress(settings.RevealMode,
-                        GetRevealWordProgress(time, token.StartTime, token.EndTime, settings.RevealTimeOffsetMs),
-                        cluster.TokenClusterIndex, cluster.TokenClusterCount);
-                color = Blend(layout.IdleColor, layout.FocusingColor, highlight * focus);
-                if (!transliteration)
-                {
-                    lift = CalculateLift(cluster, token, layout, time, settings) * focus;
-                    origin -= new Vector2(0, lift);
-                }
-            }
-            if (emphasis is null || !emphasis.TrySample(index, time, cluster.BaseState.FontSize, out var emphasized))
-            {
-                DrawSolid(session, cluster, origin, color);
-                continue;
-            }
-            FlushSolid(session);
-            session.Transform = CreateEmphasisTransform(cluster, emphasized) * baseTransform;
-            DrawEmphasisGlow(session, index, cluster, layout.FocusingColor, emphasized, lift);
-            DrawSolid(session, cluster, origin, color);
-            FlushSolid(session);
-            session.Transform = baseTransform;
-        }
-        FlushSolid(session);
+            DrawLayer(session, layout, context, LyricTextLayer.Transliteration, focus);
+        else if (layout.TransliterationLayout is not null)
+            session.DrawImage(layout.GetLayerImage(session.Resources, LyricTextLayer.Transliteration), 0, 0, layout.SizePixelRect);
+        DrawLayer(session, layout, context, LyricTextLayer.Lyric, focus);
+        if (layout.TranslationLayout is not null)
+            session.DrawImage(layout.GetLayerImage(session.Resources, LyricTextLayer.Translation), 0,
+                layout.TranslationRenderActualTop, layout.SizePixelRect);
     }
 
     internal static Color Blend(Color from, Color to, float amount)
@@ -248,78 +208,55 @@ public sealed class FocusedLyricTextRenderer : IDisposable
         return (byte)Math.Clamp(MathF.Round((start + (end - start) * amount) / alpha), 0, 255);
     }
 
-    private static Matrix3x2 CreateEmphasisTransform(LyricGlyphCluster cluster, LyricEmphasisSample sample)
+    private void DrawGlyphGlow(GlyphTarget session, LyricGlyphCluster cluster, in LyricGlyphPose pose)
     {
-        var center = new Vector2((cluster.VisualLeft + cluster.VisualRight) / 2, (cluster.VisualTop + cluster.VisualBottom) / 2);
-        return Matrix3x2.CreateScale(sample.Scale, center) * Matrix3x2.CreateTranslation(sample.OffsetX, sample.OffsetY);
-    }
-
-    private void DrawEmphasisGlow(CanvasDrawingSession session, int index, LyricGlyphCluster cluster, Color color,
-        LyricEmphasisSample sample, float lift)
-    {
-        if (sample.GlowOpacity <= 0.01f || sample.GlowRadius <= 0.1f) return;
-        _emphasisGlows ??= [];
+        var color = _focusColor;
+        _glows ??= [];
         ShadowEffect glow;
-        if (_emphasisGlows.TryGetValue(index, out var cached))
+        if (_glows.TryGetValue(cluster, out var cached))
         {
             glow = cached.Effect;
         }
         else
         {
-            var glyphs = new CanvasCommandList(session);
-            var glyphSession = glyphs.CreateDrawingSession();
+            var glyphs = new CanvasCommandList(session.Resources);
             try
             {
+                using var pass = new GlyphRecording(session.Resources, glyphs, _brushLayout!.TextParameters);
                 SetSolidColor(color);
-                DrawGlyphRun(glyphSession, cluster.BaseState, cluster.BaseState.Origin, _solid!);
+                DrawGlyphRun(pass.Target, cluster.BaseState, cluster.BaseState.Origin, _solid!);
             }
-            finally
+            catch
             {
-                glyphSession?.Dispose();
+                glyphs.Dispose();
+                throw;
             }
 
             glow = new ShadowEffect { Source = glyphs };
-            _emphasisGlows.Add(index, new EmphasisGlow(glow, glyphs));
+            _glows.Add(cluster, new GlyphGlow(glow, glyphs));
         }
-        glow.BlurAmount = sample.GlowRadius / 2;
-        glow.ShadowColor = Color.FromArgb((byte)(Math.Clamp(sample.GlowOpacity, 0, 1) * 255), color.R, color.G, color.B);
-        session.DrawImage(glow, 0, -lift);
+        glow.BlurAmount = pose.GlowRadius / 2;
+        glow.ShadowColor = Color.FromArgb((byte)(Math.Clamp(pose.GlowOpacity, 0, 1) * 255), color.R, color.G, color.B);
+        session.DrawImage(glow, 0, -pose.Lift);
     }
 
-    private static float CalculateLift(LyricGlyphCluster cluster, LyricTextToken? token,
-        LyricTextLayoutSnapshot layout, double time, FocusedTextSettings settings)
-    {
-        if (!settings.LiftEnabled || settings.LiftHeight == 0) return 0;
-        if (!layout.HasRealWords && settings.UntimedLift == UntimedLiftMode.DoNotLift) return 0;
-        var asLine = !layout.HasRealWords && settings.UntimedLift == UntimedLiftMode.WholeLine;
-        if (!asLine && token is null) return 0;
-        var start = asLine ? layout.StartTimeMs : token!.StartTime;
-        var end = asLine ? layout.EndTimeMs : token!.EndTime;
-        var raw = FocusedTextProgress.GetTimedProgress(time, start, end, settings.LiftTimeOffsetMs,
-            settings.LiftFinishDurationMs, settings.LiftMotion);
-        var progress = FocusedTextProgress.GetLiftProgress(raw, end - start, cluster.TokenClusterIndex,
-            cluster.TokenClusterCount, settings.LiftOverlap, settings.WholeWordThresholdMs,
-            asLine ? GlyphLiftUnit.Word : settings.LiftUnit, settings.LiftMotion);
-        return settings.LiftHeight * progress;
-    }
-
-    private void DrawReveal(CanvasDrawingSession session, LyricGlyphCluster cluster, Vector2 origin,
+    private void DrawReveal(GlyphTarget session, LyricGlyphCluster cluster, Vector2 origin,
         LyricTextLayoutSnapshot layout, float boundary, float progress, bool rtl, float left, float right, float feather)
     {
         if (progress <= 0) { DrawSolid(session, cluster, origin, layout.IdleColor); return; }
-        if (progress >= 1) { DrawSolid(session, cluster, origin, layout.FocusingColor); return; }
+        if (progress >= 1) { DrawSolid(session, cluster, origin, _focusColor); return; }
         feather = Math.Min(feather, Math.Max(rtl ? right - boundary : boundary - left, 0));
         var rampEnd = rtl ? Math.Max(left, boundary - feather) : Math.Min(right, boundary + feather);
         var rampLeft = Math.Min(boundary, rampEnd);
         var rampRight = Math.Max(boundary, rampEnd);
         if (rtl ? cluster.VisualLeft >= rampRight : cluster.VisualRight <= rampLeft)
-        { DrawSolid(session, cluster, origin, layout.FocusingColor); return; }
+        { DrawSolid(session, cluster, origin, _focusColor); return; }
         if (rtl ? cluster.VisualRight <= rampLeft : cluster.VisualLeft >= rampRight)
         { DrawSolid(session, cluster, origin, layout.IdleColor); return; }
         if (feather <= 0 || Math.Abs(rampEnd - boundary) < 0.001f)
         {
             DrawClipped(session, cluster, origin, layout.IdleColor, boundary, !rtl, layout.RenderingHeight);
-            DrawClipped(session, cluster, origin, layout.FocusingColor, boundary, rtl, layout.RenderingHeight);
+            DrawClipped(session, cluster, origin, _focusColor, boundary, rtl, layout.RenderingHeight);
             return;
         }
         if (_rampStart != boundary || _rampEnd != rampEnd)
@@ -335,25 +272,27 @@ public sealed class FocusedLyricTextRenderer : IDisposable
         DrawGlyphRun(session, cluster.BaseState, origin, _highlight!);
     }
 
-    private void DrawSolid(CanvasDrawingSession session, LyricGlyphCluster cluster, Vector2 origin, Color color)
+    private void DrawSolid(GlyphTarget session, LyricGlyphCluster cluster, Vector2 origin, Color color)
     {
         var offset = origin - cluster.BaseState.Origin;
         if (_runLast is { } last && cluster.ContinuesRun && cluster.Layer == last.Layer &&
             cluster.LayerClusterIndex == last.LayerClusterIndex + 1 && color == _runColor && offset == _runOffset)
         {
             _runLast = cluster;
+            _runGlyphCount += cluster.BaseState.Glyphs.Length;
             _runLength++;
             return;
         }
 
         FlushSolid(session);
         _runFirst = _runLast = cluster;
+        _runGlyphCount = cluster.BaseState.Glyphs.Length;
         _runLength = 1;
         _runColor = color;
         _runOffset = offset;
     }
 
-    private void FlushSolid(CanvasDrawingSession session)
+    private void FlushSolid(GlyphTarget session)
     {
         if (_runFirst is not { } first) return;
         var length = _runLength;
@@ -368,31 +307,25 @@ public sealed class FocusedLyricTextRenderer : IDisposable
             return;
         }
 
-        session.DrawGlyphRun(state.Origin + _runOffset, state.FontFace, state.FontSize, MergedGlyphs(first, length),
-            state.IsSideways, state.BidiLevel, _solid!, state.MeasuringMode);
+        GlyphSubmission.Draw(session, state.FontFace, state.FontSize, MergedGlyphs(first, length),
+            _runGlyphCount, state.Origin + _runOffset, state.IsSideways, state.BidiLevel, _solid!, state.MeasuringMode);
     }
 
     private CanvasGlyph[] MergedGlyphs(LyricGlyphCluster first, int length)
     {
-        var key = ((long)first.Layer << 48) | ((long)first.LayerClusterIndex << 24) | (uint)length;
-        _mergedGlyphs ??= [];
-        if (_mergedGlyphs.TryGetValue(key, out var merged)) return merged;
+        var merged = _buffers!.GetForDraw(_runGlyphCount);
         var clusters = first.Layer == LyricTextLayer.Transliteration
             ? _brushLayout!.TransliterationGlyphClusters
             : _brushLayout!.LyricGlyphClusters;
-        var count = 0;
-        for (var index = 0; index < length; index++)
-            count += clusters[first.LayerClusterIndex + index].BaseState.Glyphs.Length;
-        merged = new CanvasGlyph[count];
         var position = 0;
         for (var index = 0; index < length; index++)
         {
             var glyphs = clusters[first.LayerClusterIndex + index].BaseState.Glyphs;
-            Array.Copy(glyphs, 0, merged, position, glyphs.Length);
+            if (glyphs.Length == 1) merged[position] = glyphs[0];
+            else Array.Copy(glyphs, 0, merged, position, glyphs.Length);
             position += glyphs.Length;
         }
 
-        _mergedGlyphs.Add(key, merged);
         return merged;
     }
 
@@ -403,33 +336,19 @@ public sealed class FocusedLyricTextRenderer : IDisposable
         _solidColor = color;
     }
 
-    private void DrawClipped(CanvasDrawingSession session, LyricGlyphCluster cluster, Vector2 origin,
+    private void DrawClipped(GlyphTarget session, LyricGlyphCluster cluster, Vector2 origin,
         Color color, float boundary, bool rtl, float height)
     {
         var clip = new Rect(rtl ? boundary : -10000, -height, rtl ? 10000 : Math.Max(0, boundary + 10000), height * 3);
         FlushSolid(session);
-        var layer = session.CreateLayer(1, clip);
-        try
-        {
-            DrawSolid(session, cluster, origin, color);
-            FlushSolid(session);
-        }
-        finally
-        {
-            layer?.Dispose();
-        }
+        using var layer = session.PushLayer(1, clip);
+        DrawSolid(session, cluster, origin, color);
+        FlushSolid(session);
     }
 
-    internal static void DrawGlyphRun(CanvasDrawingSession session, LyricGlyphDrawState state, Vector2 origin, ICanvasBrush brush) =>
-        session.DrawGlyphRun(origin, state.FontFace, state.FontSize, state.Glyphs, state.IsSideways,
+    internal static void DrawGlyphRun(GlyphTarget session, LyricGlyphDrawState state, Vector2 origin, ICanvasBrush brush) =>
+        GlyphSubmission.Draw(session, state.FontFace, state.FontSize, state.Glyphs, state.Glyphs.Length, origin, state.IsSideways,
             state.BidiLevel, brush, state.MeasuringMode);
-
-    private static float GetRevealWordProgress(double time, long start, long end, float offset)
-    {
-        var adjustedStart = offset < 0 ? start - (double)offset : start;
-        var adjustedEnd = offset > 0 ? end - (double)offset : end;
-        return adjustedEnd <= adjustedStart ? time >= adjustedEnd ? 1 : 0 : (float)Math.Clamp((time - adjustedStart) / (adjustedEnd - adjustedStart), 0, 1);
-    }
 
     /// <summary>Releases device brushes; the next draw creates them for the current layout.</summary>
     public void Dispose()
@@ -437,17 +356,17 @@ public sealed class FocusedLyricTextRenderer : IDisposable
         _solid?.Dispose(); _solid = null;
         _highlight?.Dispose(); _highlight = null;
         _pending?.Dispose(); _pending = null;
-        if (_emphasisGlows is not null)
+        if (_glows is not null)
         {
-            foreach (var glow in _emphasisGlows.Values)
+            foreach (var glow in _glows.Values)
             {
                 glow.Effect?.Dispose();
                 glow.Glyphs?.Dispose();
             }
-            _emphasisGlows = null;
+            _glows = null;
         }
         _brushLayout = null;
-        _mergedGlyphs = null;
+        _buffers = null;
         _runFirst = _runLast = null;
         _runLength = 0;
         _rampStart = _rampEnd = float.NaN;
@@ -527,14 +446,5 @@ public sealed class FocusedLyricTextRenderer : IDisposable
             OpacityAt(1));
     }
 
-    private static double AdjustLineRevealTime(double timeMs, long startMs, long endMs, float offset)
-    {
-        if (endMs <= startMs) return timeMs;
-        var adjustedStart = offset < 0 ? startMs - (double)offset : startMs;
-        var adjustedEnd = offset > 0 ? endMs - (double)offset : endMs;
-        if (adjustedEnd <= adjustedStart) return timeMs >= adjustedEnd ? endMs : startMs;
-        var progress = Math.Clamp((timeMs - adjustedStart) / (adjustedEnd - adjustedStart), 0, 1);
-        return startMs + (endMs - startMs) * progress;
-    }
     internal readonly record struct RectangleMaskPlan(float? ConstantOpacity, float FirstStop, float MiddleStop, float SecondStop, float StartOpacity, float FirstOpacity, float MiddleOpacity, float SecondOpacity, float EndOpacity);
 }

@@ -2,12 +2,12 @@ using HyPlayer.LyricRenderer.Abstraction;
 using HyPlayer.LyricRenderer.Abstraction.Render;
 using HyPlayer.LyricRenderer.Animator;
 using HyPlayer.LyricRenderer.Animator.EaseFunctions;
-using HyPlayer.LyricRenderer.RollingCalculators;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.UI;
 using System;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Linq;
 using Windows.Foundation;
 using Windows.UI;
@@ -32,7 +32,18 @@ namespace HyPlayer.LyricRenderer
 
     public sealed class LyricRenderView
     {
+        private const int BlurCacheBuildsPerFrame = 3;
+        private readonly LyricTimeline _timeline = new();
+        private readonly LyricLayoutQueue _layouts;
+        private readonly ScrollingLyricPresentation _presentation;
+
         public RenderContext Context { get; } = new();
+
+        public LyricRenderView()
+        {
+            _layouts = new LyricLayoutQueue(Context);
+            _presentation = new ScrollingLyricPresentation(Context);
+        }
 
         public LyricFrameActivity LastFrameActivity { get; private set; }
         private readonly object _frameGate = new();
@@ -102,8 +113,8 @@ namespace HyPlayer.LyricRenderer
                 if (!_pendingMutations.IsEmpty) return true;
                 if (_initializing || Context.ViewHeight == 0 || Context.ViewWidth == 0) return false;
                 return Volatile.Read(ref _pendingSettings) is not null || _isTypographyChanged ||
-                       _needRecalculateSize || _forceScrollReset || _scrollSettling || _springMoving || _previewSettling ||
-                       _staleLayoutCount > 0 || _layoutRequestPending || _needRealign ||
+                       _needRecalculateSize || _forceScrollReset || _presentation.NeedsFrames || _previewSettling ||
+                       _layouts.HasPending || _layoutRequestPending || _needRealign ||
                        _layoutRequestSerial != _layoutSeenSerial;
             }
         }
@@ -132,6 +143,7 @@ namespace HyPlayer.LyricRenderer
             {
                 Mutate(() =>
                 {
+                    if (Context.EnableTranslation == value) return;
                     Context.EnableTranslation = value;
                     _isTypographyChanged = true;
                     _needRecalculate = true;
@@ -146,6 +158,7 @@ namespace HyPlayer.LyricRenderer
             {
                 Mutate(() =>
                 {
+                    if (Context.EnableTransliteration == value) return;
                     Context.EnableTransliteration = value;
                     _isTypographyChanged = true;
                     _needRecalculate = true;
@@ -168,10 +181,11 @@ namespace HyPlayer.LyricRenderer
 
         private void ChangeRenderColorCore(Color idleColor, Color focusingColor, Color? shadowColor = null)
         {
+            // Only idle layers bake their color into the text layout's images.
+            _isTypographyChanged |= Context.PreferTypography.IdleColor != idleColor;
             Context.PreferTypography.IdleColor = idleColor;
             Context.PreferTypography.FocusingColor = focusingColor;
             Context.PreferTypography.ShadowColor = shadowColor ?? focusingColor;
-            _isTypographyChanged = true;
         }
 
         public void ChangeRenderFontSize(
@@ -238,6 +252,7 @@ namespace HyPlayer.LyricRenderer
 
         private void ChangeAlignmentCore(TextAlignment alignment)
         {
+            if (Context.PreferTypography.Alignment == alignment) return;
             Context.PreferTypography.Alignment = alignment;
             _isTypographyChanged = true;
             _needRecalculateSize = true;
@@ -250,7 +265,7 @@ namespace HyPlayer.LyricRenderer
                 if (Context.LineSpacing == spacing) return;
                 Context.LineSpacing = spacing;
                 _needRecalculate = true;
-                _layoutMoved = true;
+                _presentation.InvalidateLayout();
             });
         }
 
@@ -272,9 +287,7 @@ namespace HyPlayer.LyricRenderer
 
         private void ReflowTimeCore(long time)
         {
-            foreach (var key in _allKeyFrames.GetViewBetween(time, long.MaxValue))
-                _pendingKeyFrames.Add(key);
-
+            _timeline.Reflow(time);
             _needRecalculate = true;
         }
 
@@ -291,62 +304,12 @@ namespace HyPlayer.LyricRenderer
         {
             _initializing = true;
             ClearCore();
-            Context.LyricLines.Clear();
             Context.LyricLines.AddRange(lines);
-            _allKeyFrames.Clear();
-            _pendingKeyFrames.Clear();
-            _groupRoots.Clear();
-            // 将 Id 换为 Index, 方便后续读取
-            for (var i = 0; i < Context.LyricLines.Count; i++)
-            {
-                Context.LyricLines[i].RuntimeIndex = i;
-            }
+            for (var i = 0; i < lines.Count; i++) lines[i].RuntimeIndex = i;
+            _timeline.Initialize(Context.LyricLines);
+            _presentation.InitializeOffsets();
 
-            _targetingKeyFrames.Clear();
-            Context.RenderOffsets.Clear();
-            AddKeyFrame(0); // 将 0 时刻添加到 KeyFrame, 以便初始化时渲染
-            // 初始化位置
-            float topleftPosition = Context.ViewHeight * Context.LyricPaddingTopRatio;
-
-            foreach (var renderingLyricLine in Context.LyricLines)
-            {
-                if (_groupRoots.Count == 0 || _groupRoots[^1].GroupIndex != renderingLyricLine.GroupIndex)
-                    _groupRoots.Add(renderingLyricLine);
-                var offset = new LineRenderOffset
-                {
-                    X = 4,
-                    Y = topleftPosition
-                };
-                Context.RenderOffsets.Add(offset);
-                Context.SnapshotRenderOffsets.Add(new LineRenderOffset());
-                topleftPosition += renderingLyricLine.RenderingHeight + Context.LineSpacing;
-                // 获取 Keyframe
-                AddKeyFrame(renderingLyricLine.StartTime);
-                AddKeyFrame(renderingLyricLine.EndTime);
-                // 设置对照表
-                if (!_targetingKeyFrames.ContainsKey(renderingLyricLine.StartTime))
-                    _targetingKeyFrames[renderingLyricLine.StartTime] = new List<RenderingLyricLine>();
-                if (!_targetingKeyFrames.ContainsKey(renderingLyricLine.EndTime))
-                    _targetingKeyFrames[renderingLyricLine.EndTime] = new List<RenderingLyricLine>();
-                _targetingKeyFrames[renderingLyricLine.StartTime].Add(renderingLyricLine);
-                _targetingKeyFrames[renderingLyricLine.EndTime].Add(renderingLyricLine);
-                if (renderingLyricLine.KeyFrames is not { Count: > 0 }) continue;
-
-                // 添加自定义 KeyFrame
-                foreach (var renderOptionsKey in renderingLyricLine.KeyFrames)
-                {
-                    if (!_targetingKeyFrames.ContainsKey(renderOptionsKey))
-                        _targetingKeyFrames[renderOptionsKey] = new List<RenderingLyricLine>();
-                    _targetingKeyFrames[renderOptionsKey].Add(renderingLyricLine);
-                    AddKeyFrame(renderOptionsKey);
-                }
-            }
-
-            if (_staleLayouts.Length < Context.LyricLines.Count) _staleLayouts = new byte[Context.LyricLines.Count];
-            Array.Clear(_staleLayouts);
-            _staleLayoutCount = 0;
             _isTypographyChanged = true;
-            _springSnap = true;
             _initializing = false;
         }
 
@@ -362,41 +325,30 @@ namespace HyPlayer.LyricRenderer
                 line.Dispose();
             }
 
-
-
             Context.LyricLines.Clear();
             Context.RenderingLyricLines.Clear();
             Context.RenderOffsets.Clear();
             Context.SnapshotRenderOffsets.Clear();
-            _allKeyFrames.Clear();
-            _pendingKeyFrames.Clear();
-            _groupRoots.Clear();
-            _targetingKeyFrames.Clear();
+            Context.GlyphBuffers.Clear();
+            _timeline.Clear();
+            _presentation.Reset();
             Context.CurrentLyricLine = default!;
             Context.CurrentLyricLineIndex = 0;
             Context.PointerFocusingIndex = -1;
             Context.ScrollingDelta = 0;
             Context.IsScrolling = false;
-            _scrollSettling = false;
-            _springMoving = false;
             _previewSettling = false;
             _previewFocus = default;
             Context.PreviewFocus = 0;
-            _springSnap = true;
             _needRecalculate = false;
             _needRecalculateSize = false;
             _isTypographyChanged = true;
-            Array.Clear(_staleLayouts);
-            _staleLayoutCount = 0;
+            _layouts.Clear();
         }
 
-        private const byte StaleSize = 1;
-        private const byte StaleTypography = 2;
         private const long LayoutQuietTicks = 120 * TimeSpan.TicksPerMillisecond;
         private const long LayoutRepeatTicks = 250 * TimeSpan.TicksPerMillisecond;
 
-        private byte[] _staleLayouts = [];
-        private int _staleLayoutCount;
         private float _requestedWidth;
         private float _requestedDpi = 96;
         private LyricFontSizes? _requestedFontSizes;
@@ -411,16 +363,6 @@ namespace HyPlayer.LyricRenderer
         internal double LayoutBudgetMilliseconds { get; set; } = 8;
 
         internal int LayoutPassCount { get; private set; }
-
-        private void MarkLayoutsStale(byte kind)
-        {
-            var count = Context.LyricLines.Count;
-            for (var index = 0; index < count; index++)
-            {
-                if (_staleLayouts[index] == 0) _staleLayoutCount++;
-                if (_staleLayouts[index] < kind) _staleLayouts[index] = kind;
-            }
-        }
 
         private void UpdateLayoutRequest(bool force)
         {
@@ -440,499 +382,20 @@ namespace HyPlayer.LyricRenderer
             _layoutEverApplied = true;
             _layoutAppliedTick = tick;
             var itemWidth = _requestedWidth * Context.LyricWidthRatio;
-            var kind = Context.ItemWidth != itemWidth ? StaleSize : (byte)0;
-            if (Context.Dpi != _requestedDpi) kind = StaleTypography;
+            var widthChanged = Context.ItemWidth != itemWidth;
+            var typographyChanged = Context.Dpi != _requestedDpi;
             Context.ItemWidth = itemWidth;
             Context.Dpi = _requestedDpi;
             if (_requestedFontSizes is { } sizes && sizes != AppliedFontSizes())
             {
                 ApplyFontSizes(sizes);
-                kind = StaleTypography;
+                typographyChanged = true;
             }
 
-            if (kind == 0) return;
+            if (!widthChanged && !typographyChanged) return;
             LayoutPassCount++;
-            MarkLayoutsStale(kind);
+            _layouts.Invalidate(typographyChanged);
         }
-
-        private void ProcessStaleLayouts(CanvasDrawingSession session)
-        {
-            if (_staleLayoutCount <= 0) return;
-            var lines = Context.LyricLines;
-            var count = lines.Count;
-            if (count <= 0 || _groupRoots.Count <= 0) return;
-            var center = FindCurrentGroup().RuntimeIndex;
-            var started = System.Diagnostics.Stopwatch.GetTimestamp();
-            var budget = LayoutBudgetMilliseconds;
-            var origin = Context.LyricPaddingTopRatio * Context.ViewHeight;
-            var below = origin;
-            var above = origin;
-            var belowKnown = true;
-            var aboveKnown = true;
-            var exhausted = false;
-            for (var distance = 0; distance < count && _staleLayoutCount > 0; distance++)
-            {
-                var index = center + distance;
-                if (index < count)
-                {
-                    var line = lines[index];
-                    var required = line.Rendering || belowKnown && below <= Context.ViewHeight;
-                    if (_staleLayouts[index] != 0 && (required || !exhausted))
-                    {
-                        LayOutLine(session, index);
-                        exhausted = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds >= budget;
-                    }
-
-                    if (_staleLayouts[index] != 0) belowKnown = false;
-                    else if (!line.Hidden) below += line.RenderingHeight + Context.LineSpacing;
-                }
-
-                index = center - distance - 1;
-                if (index < 0) continue;
-                var previous = lines[index];
-                var needed = previous.Rendering || aboveKnown && above > 0;
-                if (_staleLayouts[index] != 0 && (needed || !exhausted))
-                {
-                    LayOutLine(session, index);
-                    exhausted = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds >= budget;
-                }
-
-                if (_staleLayouts[index] != 0) aboveKnown = false;
-                else if (!previous.Hidden) above -= previous.RenderingHeight + Context.LineSpacing;
-            }
-
-            _needRecalculate = true;
-            _layoutMoved = true;
-        }
-
-        private void LayOutLine(CanvasDrawingSession session, int index)
-        {
-            var line = Context.LyricLines[index];
-            var kind = _staleLayouts[index];
-            _staleLayouts[index] = 0;
-            _staleLayoutCount--;
-            LastFrameActivity |= LyricFrameActivity.Layout;
-            if (kind == StaleTypography) line.OnTypographyChanged(session, Context);
-            else line.OnRenderSizeChanged(session, Context);
-            Context.RenderOffsets[index].X = CalculateRenderX(line);
-        }
-
-        private readonly SortedSet<long> _allKeyFrames = [];
-        private readonly SortedSet<long> _pendingKeyFrames = [];
-        private readonly Dictionary<long, List<RenderingLyricLine>> _targetingKeyFrames = new();
-        private readonly List<RenderingLyricLine> _groupRoots = [];
-
-        private void AddKeyFrame(long time)
-        {
-            _allKeyFrames.Add(time);
-            _pendingKeyFrames.Add(time);
-        }
-
-        private CanvasTransition _scrollTranslation = new CanvasTransition {
-            Duration = TimeSpan.FromSeconds(0.15),
-            Easing = new CustomCircleEase { EasingMode = EasingMode.EaseOut } };
-
-
-        private void RecalculateRenderOffset(CanvasDrawingSession session)
-        {
-            if (Context.LyricLines is { Count: <= 0 }) return;
-            var currentGroup = FindCurrentGroup();
-            Context.CurrentLyricLineIndex = currentGroup.RuntimeIndex;
-            Context.CurrentLyricLine = Context.LyricLines[Context.CurrentLyricLineIndex];
-            Context.RenderingLyricLines.Clear();
-            var scrollOffset = _scrollTranslation.Animate(Context.RenderTick / TimeSpan.TicksPerMillisecond, Context.ScrollingDelta);
-            _scrollSettling = Math.Abs(scrollOffset - Context.ScrollingDelta) > Epsilon;
-            if (_scrollSettling) _needRecalculate = true;
-            var theoryRenderAfterPosition = Context.LyricPaddingTopRatio * Context.ViewHeight + scrollOffset;
-            var theoryRenderBeforePosition = theoryRenderAfterPosition;
-            var renderedAfterStartPosition = theoryRenderAfterPosition;
-            var renderedBeforeStartPosition = theoryRenderAfterPosition;
-
-            for (var i = Context.CurrentLyricLineIndex; i < Context.LyricLines.Count; i++)
-            {
-                var currentLine = Context.LyricLines[i];
-                if (currentLine.Hidden || Context.CurrentKeyframe == 0)
-                {
-                    Context.RenderOffsets[currentLine.RuntimeIndex].Y = theoryRenderAfterPosition;
-                }
-
-                if (currentLine.Hidden)
-                {
-                    currentLine.Rendering = false;
-                    continue;
-                }
-
-                if (renderedAfterStartPosition <= Context.ViewHeight && (Context.IsPlaying || !Context.IsScrolling) &&
-                    !Context.IsSeek) // 在可视区域, 需要缓动
-                    if (Math.Abs(theoryRenderAfterPosition - Context.RenderOffsets[currentLine.RuntimeIndex].Y) >
-                        Epsilon)
-                    {
-                        renderedAfterStartPosition = Context.LineRollingEaseCalculator.CalculateCurrentY(
-                            Context.SnapshotRenderOffsets[currentLine.RuntimeIndex].Y, theoryRenderAfterPosition,
-                            currentLine, Context);
-                        if (Context.Debug)
-                        {
-                            session.DrawText(renderedAfterStartPosition.ToString(), 0, renderedAfterStartPosition,
-                                Colors.Green);
-                        }
-
-                        _needRecalculate = true; // 滚动中, 下一帧继续渲染
-                    }
-
-                Context.RenderOffsets[currentLine.RuntimeIndex].Y = renderedAfterStartPosition;
-                if (renderedAfterStartPosition + currentLine.RenderingHeight + Context.LineSpacing > 0 &&
-                    renderedAfterStartPosition <= Context.ViewHeight)
-                {
-                    Context.RenderingLyricLines.Add(currentLine);
-                    currentLine.Rendering = true;
-                }
-                else
-                {
-                    currentLine.Rendering = false;
-                }
-                theoryRenderAfterPosition += currentLine.RenderingHeight + Context.LineSpacing;
-                renderedAfterStartPosition += currentLine.RenderingHeight + Context.LineSpacing;
-            }
-
-            // 算之前的
-            for (var i = Context.CurrentLyricLineIndex - 1; i >= 0; i--)
-            {
-                var currentLine = Context.LyricLines[i];
-                if (currentLine.Hidden || Context.CurrentKeyframe == 0)
-                {
-                    Context.RenderOffsets[currentLine.RuntimeIndex].Y = renderedBeforeStartPosition;
-                    renderedBeforeStartPosition -= currentLine.Hidden ? 0 : currentLine.RenderingHeight;
-                    theoryRenderBeforePosition -= currentLine.Hidden ? 0 : currentLine.RenderingHeight;
-                }
-
-                if (!currentLine.Hidden && Context.CurrentKeyframe != 0)
-                {
-                    // 行前也要算一下
-                    renderedBeforeStartPosition -= currentLine.RenderingHeight + Context.LineSpacing;
-                    theoryRenderBeforePosition -= currentLine.RenderingHeight + Context.LineSpacing;
-                    if (renderedBeforeStartPosition + currentLine.RenderingHeight > 0) // 可见区域, 需要判断缓动
-                    {
-                        if (Math.Abs(Context.RenderOffsets[currentLine.RuntimeIndex].Y - theoryRenderBeforePosition) >
-                            Epsilon &&
-                            (Context.IsPlaying ||
-                             !Context.IsScrolling)
-                            && !Context.IsSeek)
-                        {
-                            renderedBeforeStartPosition = Context.LineRollingEaseCalculator.CalculateCurrentY(
-                                Context.SnapshotRenderOffsets[currentLine.RuntimeIndex].Y, theoryRenderBeforePosition,
-                                currentLine, Context);
-                            if (Context.Debug)
-                            {
-                                session.DrawText(renderedBeforeStartPosition.ToString(), 0, renderedBeforeStartPosition,
-                                    Colors.Green);
-                            }
-
-                            _needRecalculate = true; // 滚动中, 下一帧继续渲染
-                        }
-
-                        if (renderedBeforeStartPosition + currentLine.RenderingHeight > 0 &&
-                            renderedBeforeStartPosition < Context.ViewHeight)
-                        {
-                            currentLine.Rendering = true;
-                            Context.RenderingLyricLines.Add(currentLine);
-                        }
-                        else
-                        {
-                            currentLine.Rendering = false;
-                        }
-                    }
-                    else
-                    {
-                        currentLine.Rendering = false;
-                    }
-                }
-                else
-                {
-                    if (currentLine.Hidden) currentLine.Rendering = false;
-                    renderedBeforeStartPosition = theoryRenderBeforePosition;
-                }
-
-
-                Context.RenderOffsets[currentLine.RuntimeIndex].Y = renderedBeforeStartPosition;
-            }
-
-            TrackOffsetVelocities();
-        }
-
-        private const double OffsetVelocityWindowMilliseconds = 100;
-        private float[] _velocityOffsets = [];
-        private double _velocityTime = double.NaN;
-
-        private void TrackOffsetVelocities()
-        {
-            var offsets = Context.RenderOffsets;
-            if (_velocityOffsets.Length < offsets.Count) _velocityOffsets = new float[offsets.Count];
-            var now = Context.PreciseLyricTime;
-            var elapsed = now - _velocityTime;
-            var valid = elapsed > 0 && elapsed <= OffsetVelocityWindowMilliseconds && !Context.IsSeek;
-            for (var i = 0; i < offsets.Count; i++)
-            {
-                var y = offsets[i].Y;
-                offsets[i].VelocityY = valid ? (float)((y - _velocityOffsets[i]) / elapsed) : 0;
-                _velocityOffsets[i] = y;
-            }
-
-            _velocityTime = now;
-        }
-
-        private RenderingLyricLine FindCurrentGroup() => FindGroupAt(Context.CurrentLyricTime);
-
-        private RenderingLyricLine FindGroupAt(long time)
-        {
-            RenderingLyricLine? active = null;
-            RenderingLyricLine? future = null;
-            foreach (var group in _groupRoots)
-            {
-                if (group.GroupStartTime <= time &&
-                    time < group.GroupEndTime)
-                {
-                    if (active is null || group.GroupStartTime < active.GroupStartTime ||
-                        group.GroupStartTime == active.GroupStartTime && group.GroupIndex < active.GroupIndex)
-                        active = group;
-                }
-                else if (group.GroupStartTime >= time &&
-                         (future is null || group.GroupStartTime < future.GroupStartTime ||
-                          group.GroupStartTime == future.GroupStartTime && group.GroupIndex < future.GroupIndex))
-                {
-                    future = group;
-                }
-            }
-
-            return active ?? future ?? _groupRoots[^1];
-        }
-
-        private const int BlurCacheBuildsPerFrame = 3;
-        private const double OffscreenMargin = 96;
-
-        private enum SpringEvent { Correction, Together, LineChange, Rebase, Follow, Release }
-
-        private readonly LineSpringField _springField = new();
-        private double[] _springGoals = [];
-        private double[] _springPositions = [];
-        private PerLineSpringRollingCalculator? _springOwner;
-        private bool _springSnap = true;
-        private bool _springMoving;
-        private bool _layoutMoved;
-        private bool _keyframeProcessed;
-        private int _springIndex;
-        private double _springScroll;
-        private bool _clockValid;
-        private bool _lyricJumped;
-        private long _clockTick;
-        private double _clockLyric;
-        private double _lyricRate = 1;
-
-        private void TrackLyricClock()
-        {
-            var tick = Context.RenderTick;
-            var lyric = Context.PreciseLyricTime;
-            if (_clockValid)
-            {
-                var elapsedRender = (tick - _clockTick) / (double)TimeSpan.TicksPerMillisecond;
-                var elapsedLyric = lyric - _clockLyric;
-                if (Math.Abs(elapsedLyric) >= PerLineSpringRollingCalculator.LargeJumpMilliseconds)
-                    _lyricJumped = true;
-                if (Context.IsPlaying && elapsedRender is > 1 and < 250 && elapsedLyric > 0 &&
-                    elapsedLyric < elapsedRender * 4.5)
-                    _lyricRate += (Math.Clamp(elapsedLyric / elapsedRender, 0.25, 4) - _lyricRate) * 0.1;
-            }
-
-            _clockValid = true;
-            _clockTick = tick;
-            _clockLyric = lyric;
-        }
-
-        private double SecondsUntilNextLineChange(RenderingLyricLine current)
-        {
-            var now = Context.PreciseLyricTime;
-            var probe = Context.CurrentLyricTime;
-            for (var attempt = 0; attempt < 4; attempt++)
-            {
-                var next = long.MaxValue;
-                foreach (var group in _groupRoots)
-                {
-                    if (group.GroupStartTime > probe && group.GroupStartTime < next) next = group.GroupStartTime;
-                    if (group.GroupEndTime > probe && group.GroupEndTime < next) next = group.GroupEndTime;
-                }
-
-                if (next == long.MaxValue) return double.PositiveInfinity;
-                probe = next;
-                if (!ReferenceEquals(FindGroupAt(next), current)) break;
-            }
-
-            return Math.Max(0, (probe - now) / 1000 / _lyricRate);
-        }
-
-        private void RecalculateSpringOffsets(PerLineSpringRollingCalculator spring)
-        {
-            var lines = Context.LyricLines;
-            var count = lines.Count;
-            if (count <= 0) return;
-            var tick = Context.RenderTick;
-            var current = FindCurrentGroup();
-            var index = current.RuntimeIndex;
-            Context.CurrentLyricLineIndex = index;
-            Context.CurrentLyricLine = lines[index];
-            Context.RenderingLyricLines.Clear();
-            _scrollSettling = false;
-
-            var snap = _springSnap || _springField.Count != count || !ReferenceEquals(_springOwner, spring);
-            if (snap)
-            {
-                _springField.Reset(count);
-                if (_springGoals.Length < count)
-                {
-                    _springGoals = new double[count];
-                    _springPositions = new double[count];
-                }
-
-                _springOwner = spring;
-                _springSnap = false;
-            }
-
-            var goals = _springGoals;
-            var positions = _springPositions;
-            var viewHeight = (double)Context.ViewHeight;
-            var spacing = Context.LineSpacing;
-            var scroll = (double)Context.ScrollingDelta;
-            var origin = Context.LyricPaddingTopRatio * viewHeight + scroll;
-            var cursor = origin;
-            for (var i = index; i < count; i++)
-            {
-                goals[i] = cursor;
-                if (!lines[i].Hidden) cursor += lines[i].RenderingHeight + spacing;
-            }
-
-            cursor = origin;
-            for (var i = index - 1; i >= 0; i--)
-            {
-                if (!lines[i].Hidden) cursor -= lines[i].RenderingHeight + spacing;
-                goals[i] = cursor;
-            }
-
-            var first = -1;
-            var visible = 0;
-            for (var i = 0; i < count; i++)
-            {
-                var line = lines[i];
-                line.RestDistance = viewHeight > 0 ? (float)(Math.Abs(goals[i] - origin) / viewHeight) : 0;
-                var position = positions[i] = _springField.Advance(i, tick, out _);
-                if (line.Hidden || position + line.RenderingHeight <= 0 || position >= viewHeight) continue;
-                if (first < 0) first = i;
-                visible++;
-            }
-
-            var scrollChanged = scroll != _springScroll;
-            var mode = Context.IsSeek || _lyricJumped ||
-                       Math.Abs(index - _springIndex) >= PerLineSpringRollingCalculator.LargeJumpLines
-                ? SpringEvent.Together
-                : index != _springIndex || _keyframeProcessed
-                    ? SpringEvent.LineChange
-                    : _layoutMoved
-                        ? SpringEvent.Rebase
-                        : !scrollChanged
-                            ? SpringEvent.Correction
-                            : scroll == 0 && !Context.IsScrolling
-                                ? SpringEvent.Release
-                                : SpringEvent.Follow;
-            double response = PerLineSpringRollingCalculator.TogetherResponseSeconds;
-            double damping = 1;
-            double step = 0;
-            if (mode == SpringEvent.LineChange)
-            {
-                var gap = SecondsUntilNextLineChange(current);
-                PerLineSpringRollingCalculator.LineChangeSpring(gap, out response, out damping);
-                step = PerLineSpringRollingCalculator.CascadeStep(gap, response, visible);
-            }
-            else if (mode == SpringEvent.Follow)
-            {
-                response = PerLineSpringRollingCalculator.FollowResponseSeconds;
-            }
-            else if (mode == SpringEvent.Release)
-            {
-                response = PerLineSpringRollingCalculator.ReleaseResponseSeconds;
-                damping = PerLineSpringRollingCalculator.ReleaseDamping;
-            }
-
-            var lastRank = visible - 1 + PerLineSpringRollingCalculator.CascadeTrailingLines;
-            var rank = -1;
-            for (var i = 0; i < count; i++)
-            {
-                var line = lines[i];
-                var goal = goals[i];
-                if (snap || line.Hidden)
-                {
-                    _springField.Snap(i, goal);
-                    continue;
-                }
-
-                if (first >= 0 && i >= first && rank < lastRank) rank++;
-                var delta = goal - _springField.Goal(i);
-                if (Math.Abs(delta) <= Epsilon) continue;
-                if (mode == SpringEvent.Rebase)
-                {
-                    _springField.Shift(i, delta);
-                    continue;
-                }
-
-                var position = positions[i];
-                if (mode == SpringEvent.Together && viewHeight > 0 && Math.Abs(delta) > viewHeight)
-                {
-                    var excess = delta - Math.Sign(delta) * viewHeight;
-                    _springField.Shift(i, excess);
-                    position += excess;
-                    delta -= excess;
-                }
-
-                var height = line.RenderingHeight;
-                if (position + height < -OffscreenMargin && goal + height < -OffscreenMargin ||
-                    position > viewHeight + OffscreenMargin && goal > viewHeight + OffscreenMargin)
-                {
-                    _springField.Snap(i, goal);
-                    continue;
-                }
-
-                if (Math.Abs(delta) < PerLineSpringRollingCalculator.CorrectionDistance)
-                {
-                    _springField.Retarget(i, goal, tick, 0,
-                        PerLineSpringRollingCalculator.CorrectionResponseSeconds, 1);
-                    continue;
-                }
-
-                var delay = mode == SpringEvent.LineChange
-                    ? (long)(Math.Max(rank, 0) * step * TimeSpan.TicksPerSecond)
-                    : 0;
-                _springField.Retarget(i, goal, tick, delay, response, damping);
-            }
-
-            var moving = false;
-            for (var i = index; i < count; i++) moving |= PlaceSpringLine(i, tick);
-            for (var i = index - 1; i >= 0; i--) moving |= PlaceSpringLine(i, tick);
-            _springIndex = index;
-            _springScroll = scroll;
-            _layoutMoved = false;
-            _lyricJumped = false;
-            _springMoving = moving;
-            if (moving) _needRecalculate = true;
-        }
-
-        private bool PlaceSpringLine(int index, long tick)
-        {
-            var line = Context.LyricLines[index];
-            var position = (float)_springField.Advance(index, tick, out _);
-            Context.RenderOffsets[index].Y = position;
-            var rendering = !line.Hidden && position + line.RenderingHeight + Context.LineSpacing > 0 &&
-                            position <= Context.ViewHeight;
-            line.Rendering = rendering;
-            if (rendering) Context.RenderingLyricLines.Add(line);
-            return _springField.IsMoving(index);
-        }
-
 
         public void Draw(CanvasDrawingSession session, CanvasTimingInformation timing)
         {
@@ -961,11 +424,10 @@ namespace HyPlayer.LyricRenderer
                 LastFrameActivity = LyricFrameActivity.None;
                 if (_initializing || Context.ViewHeight == 0 || Context.ViewWidth == 0) return;
                 OnBeforeRender?.Invoke(this);
+                var prefetchStart = _layouts.HasPrefetch ? Stopwatch.GetTimestamp() : 0;
                 if (Context.IsSeek) LastFrameActivity |= LyricFrameActivity.Seek;
-                var spring = Context.LineRollingEaseCalculator as PerLineSpringRollingCalculator;
-                Context.PerLineMotion = spring is not null;
+                _presentation.BeginFrame();
                 Context.BlurCacheBudget = BlurCacheBuildsPerFrame;
-                if (spring is not null) TrackLyricClock();
                 if (Interlocked.Exchange(ref _pendingSettings, null) is { } pendingSettings)
                 {
                     var inferChanged = Context.Settings.Focused.InferWords != pendingSettings.Focused.InferWords;
@@ -981,7 +443,7 @@ namespace HyPlayer.LyricRenderer
                     // 缓动来一下吧
                     // 0.5 秒缓动到 0
                     Context.IsScrolling = false;
-                    var progress = spring is not null
+                    var progress = Context.PerLineMotion
                         ? 1
                         : Math.Clamp((Context.RenderTick - _lastWheelTime - 50000000) / 5000000.0, 0, 1);
                     Context.ScrollingDelta = (int)(Context.ScrollingDelta * _circleEase.Ease(1 - progress));
@@ -1007,66 +469,46 @@ namespace HyPlayer.LyricRenderer
                     PreviewFadeMilliseconds, false);
                 _previewSettling = Math.Abs(Context.PreviewFocus - previewTarget) > 0.001f;
 
+                var keyframeProcessed = false;
+                while (_timeline.TryTake(Context.CurrentLyricTime, out var key, out var targets))
+                {
+                    Context.CurrentKeyframe = key;
+                    foreach (var line in targets) line.OnKeyFrame(session, Context);
+                    keyframeProcessed = true;
+                }
+
+                if (keyframeProcessed) LastFrameActivity |= LyricFrameActivity.LineChange;
+
                 var typographyChanged = _isTypographyChanged;
                 UpdateLayoutRequest(typographyChanged);
                 if (typographyChanged)
                 {
                     _isTypographyChanged = false;
-                    MarkLayoutsStale(StaleTypography);
+                    _layouts.Invalidate(typographyChanged: true);
                 }
 
                 if (_needRecalculateSize)
                 {
                     _needRecalculateSize = false;
-                    MarkLayoutsStale(StaleSize);
+                    _layouts.Invalidate(typographyChanged: false);
                 }
 
-                ProcessStaleLayouts(session);
+                if (_layouts.HasPending)
+                {
+                    LastFrameActivity |= LyricFrameActivity.Layout;
+                    _presentation.PrepareLayouts(session, _layouts, LayoutBudgetMilliseconds);
+                    _needRecalculate = true;
+                }
                 if (_needRealign)
                 {
                     _needRealign = false;
-                    foreach (var renderingLyricLine in Context.LyricLines)
-                        Context.RenderOffsets[renderingLyricLine.RuntimeIndex].X = CalculateRenderX(renderingLyricLine);
+                    _layouts.Realign();
                 }
 
-                while (_pendingKeyFrames.Count > 0)
+                if (_needRecalculate || keyframeProcessed)
                 {
-                    var key = _pendingKeyFrames.Min;
-                    if (key > Context.CurrentLyricTime && key != 0) break;
-                    _pendingKeyFrames.Remove(key);
-                    // 该 KeyFrame 尚未渲染
-                    //if (!_needRecalculate)
-                    Context.CurrentKeyframe = key;
-                    // 视图快照
-                    //if (!_needRecalculate)
-                    var sinceVelocity = Context.PreciseLyricTime - _velocityTime;
-                    var moving = sinceVelocity >= 0 && sinceVelocity <= OffsetVelocityWindowMilliseconds && !Context.IsSeek;
-                    Context.SnapshotLyricTime = moving ? _velocityTime : key;
-                    for (var i = 0; i < Context.RenderOffsets.Count; i++)
-                    {
-                        Context.SnapshotRenderOffsets[i].Y = Context.RenderOffsets[i].Y;
-                        Context.SnapshotRenderOffsets[i].VelocityY = moving ? Context.RenderOffsets[i].VelocityY : 0;
-                    }
-
-
-                    // 0 时刻渲染所有, 也就是初始化
-                    var targets = key == 0 ? Context.LyricLines : _targetingKeyFrames[key];
-                    foreach (var renderingLyricLine in targets)
-                    {
-                        renderingLyricLine.OnKeyFrame(session, Context);
-                    }
-
-                    _needRecalculate = true;
-                    _keyframeProcessed = true;
-                    LastFrameActivity |= LyricFrameActivity.LineChange;
-                }
-
-                if (_needRecalculate)
-                {
-                    _needRecalculate = false;
-                    if (spring is null) RecalculateRenderOffset(session);
-                    else RecalculateSpringOffsets(spring);
-                    _keyframeProcessed = false;
+                    _needRecalculate = _presentation.Arrange(session, keyframeProcessed);
+                    if (_layouts.UpdateWindow(session)) LastFrameActivity |= LyricFrameActivity.Layout;
                 }
 
                 foreach (var renderingLyricLine in Context.RenderingLyricLines)
@@ -1077,6 +519,13 @@ namespace HyPlayer.LyricRenderer
                 }
 
                 if (Context.BlurCacheBudget < BlurCacheBuildsPerFrame) LastFrameActivity |= LyricFrameActivity.BlurCache;
+
+                // Submit visible content first. Only spend spare layout time on one neighbour.
+                if (prefetchStart != 0 && _layouts.HasPrefetch && LastFrameActivity == LyricFrameActivity.None &&
+                    Context.IsPlaying && !Context.IsScrolling &&
+                    Stopwatch.GetElapsedTime(prefetchStart).TotalMilliseconds < LayoutBudgetMilliseconds &&
+                    _layouts.Prefetch(session))
+                    LastFrameActivity |= LyricFrameActivity.Layout;
 
                 if (Context.Debug)
                 {
@@ -1090,23 +539,9 @@ namespace HyPlayer.LyricRenderer
                 }
 
             }
-            catch
+            catch (Exception error)
             {
-                //Ignore
-            }
-        }
-
-        private float CalculateRenderX(RenderingLyricLine renderingLyricLine)
-        {
-            switch ((renderingLyricLine.Typography?.Alignment ?? Context.PreferTypography?.Alignment))
-            {
-                case TextAlignment.Center:
-                    return Context.RenderOffsets[renderingLyricLine.RuntimeIndex].X =
-                        (Context.ViewWidth - renderingLyricLine.RenderingWidth) / 2;
-                case TextAlignment.Right:
-                    return Context.ViewWidth - renderingLyricLine.RenderingWidth;
-                default:
-                    return Context.RenderOffsets[renderingLyricLine.RuntimeIndex].X = 0;
+                System.Diagnostics.Debug.WriteLine($"Lyric frame failed (0x{error.HResult:X8}).");
             }
         }
 
@@ -1121,7 +556,7 @@ namespace HyPlayer.LyricRenderer
             {
                 Context.ViewHeight = height;
                 _needRecalculate = true;
-                _layoutMoved = true;
+                _presentation.InvalidateLayout();
             }
 
             if (Context.ViewWidth != width)
@@ -1140,7 +575,6 @@ namespace HyPlayer.LyricRenderer
 
         private long _lastWheelTime;
         private bool _forceScrollReset;
-        private bool _scrollSettling;
         private bool _previewSettling;
         private LyricScalarTransition _previewFocus;
         private const float PreviewFadeMilliseconds = 250;

@@ -113,6 +113,25 @@
         <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       </Content>
     </ItemGroup>
+    <Target Name="BuildLyricDrawing" BeforeTargets="AssignTargetPaths"
+            Condition="'$(EnableNativeLyricDrawing)' != 'false' And '$(DesignTimeBuild)' != 'true'
+                       And ('$(Platform)' == 'x64' Or '$(Platform)' == 'arm64')
+                       And Exists('$(VCTargetsPath)\Microsoft.Cpp.Default.props') And Exists('$(Win2DWinMDPath)')">
+        <PropertyGroup>
+            <_LyricPlatform Condition="'$(Platform)' == 'arm64'">ARM64</_LyricPlatform>
+            <_LyricPlatform Condition="'$(Platform)' == 'x64'">x64</_LyricPlatform>
+            <_Win2DInclude>$([System.IO.Path]::GetDirectoryName('$(Win2DWinMDPath)'))\..\..\include</_Win2DInclude>
+        </PropertyGroup>
+        <MSBuild Projects="LyricRenderer\Native\HyPlayer.LyricDrawing.vcxproj" Targets="BuildIfAvailable"
+                 Properties="Configuration=Release;Platform=$(_LyricPlatform);Win2DIncludePath=$(_Win2DInclude)"
+                 RemoveProperties="RuntimeIdentifier;TargetFramework;SelfContained;PublishProfile;PublishDir;_IsPublishing;OutDir">
+            <Output TaskParameter="TargetOutputs" ItemName="_LyricDrawingDll" />
+        </MSBuild>
+        <ItemGroup>
+            <Content Include="@(_LyricDrawingDll)" Link="HyPlayer.LyricDrawing.dll"
+                     CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        </ItemGroup>
+    </Target>
     <PropertyGroup>
         <Microsoft_AI_DirectML_SkipDebugLayerCopy>true</Microsoft_AI_DirectML_SkipDebugLayerCopy>
         <Microsoft_AI_DirectML_SkipLibraryCopy>true</Microsoft_AI_DirectML_SkipLibraryCopy>

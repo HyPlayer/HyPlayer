@@ -25,16 +25,16 @@ internal sealed class LyricEmphasisPlan
     private const long MinimumDuration = 1000;
 
     private readonly LyricEmphasisGroup[] _groups;
-    private readonly int[] _clusterGroups;
-    private readonly int[] _clusterIndexes;
+    private int[]? _tokenGroups;
+    private int[] _clusterGroups = [];
+    private int[] _clusterIndexes = [];
     private readonly long _activeFrom;
     private readonly long _activeUntil;
 
-    private LyricEmphasisPlan(LyricEmphasisGroup[] groups, int[] clusterGroups, int[] clusterIndexes)
+    private LyricEmphasisPlan(LyricEmphasisGroup[] groups, int[] tokenGroups)
     {
         _groups = groups;
-        _clusterGroups = clusterGroups;
-        _clusterIndexes = clusterIndexes;
+        _tokenGroups = tokenGroups;
         _activeFrom = long.MaxValue;
         _activeUntil = long.MinValue;
         foreach (var group in groups)
@@ -44,11 +44,10 @@ internal sealed class LyricEmphasisPlan
         }
     }
 
-    public static LyricEmphasisPlan? Create(
-        IReadOnlyList<LyricTextToken> tokens,
-        IReadOnlyList<LyricGlyphCluster> clusters)
+    // Timing alone can wake an idle line before a long note or during its release.
+    public static LyricEmphasisPlan? CreateTiming(IReadOnlyList<LyricTextToken> tokens)
     {
-        if (tokens.Count == 0 || clusters.Count == 0) return null;
+        if (tokens.Count == 0) return null;
 
         var tokenGroups = new int[tokens.Count];
         Array.Fill(tokenGroups, -1);
@@ -91,21 +90,7 @@ internal sealed class LyricEmphasisPlan
 
         if (pending.Count == 0) return null;
 
-        var counts = new int[pending.Count];
-        var clusterGroups = new int[clusters.Count];
-        var clusterIndexes = new int[clusters.Count];
-        for (var i = 0; i < clusters.Count; i++)
-        {
-            clusterGroups[i] = -1;
-            var token = clusters[i].TokenStartIndex;
-            if ((uint)token >= (uint)tokenGroups.Length || tokenGroups[token] < 0) continue;
-            if (string.IsNullOrWhiteSpace(clusters[i].BaseState.TextString)) continue;
-            clusterGroups[i] = tokenGroups[token];
-            clusterIndexes[i] = counts[tokenGroups[token]]++;
-        }
-
         var groups = new LyricEmphasisGroup[pending.Count];
-        var any = false;
         for (var i = 0; i < groups.Length; i++)
         {
             var (start, end, isLastWord) = pending[i];
@@ -123,21 +108,70 @@ internal sealed class LyricEmphasisPlan
                 duration *= 1.2f;
             }
 
-            any |= counts[i] > 0;
-            groups[i] = new LyricEmphasisGroup(start, duration, Math.Min(1.2f, amount), Math.Min(0.8f, blur), counts[i]);
+            groups[i] = new LyricEmphasisGroup(start, duration, Math.Min(1.2f, amount), Math.Min(0.8f, blur), 0);
         }
 
-        return any ? new LyricEmphasisPlan(groups, clusterGroups, clusterIndexes) : null;
+        return new LyricEmphasisPlan(groups, tokenGroups);
+    }
+
+    internal void BindClusters(IReadOnlyList<LyricGlyphCluster> clusters)
+    {
+        if (_tokenGroups is not { } tokenGroups) return;
+        var counts = new int[_groups.Length];
+        var clusterGroups = new int[clusters.Count];
+        var clusterIndexes = new int[clusters.Count];
+        for (var i = 0; i < clusters.Count; i++)
+        {
+            clusterGroups[i] = -1;
+            var token = clusters[i].TokenStartIndex;
+            if ((uint)token >= (uint)tokenGroups.Length || tokenGroups[token] < 0) continue;
+            if (clusters[i].IsWhiteSpace) continue;
+            clusterGroups[i] = tokenGroups[token];
+            clusterIndexes[i] = counts[tokenGroups[token]]++;
+        }
+
+        for (var i = 0; i < _groups.Length; i++)
+            _groups[i] = _groups[i] with { Count = counts[i] };
+        _clusterGroups = clusterGroups;
+        _clusterIndexes = clusterIndexes;
+        _tokenGroups = null;
     }
 
     public bool IsActiveAt(long time)
     {
         if (time < _activeFrom || time > _activeUntil) return false;
         foreach (var group in _groups)
-            if (group.Count > 0 && time >= group.ActiveFrom && time <= group.ActiveUntil)
+            if ((_tokenGroups is not null || group.Count > 0) && time >= group.ActiveFrom && time <= group.ActiveUntil)
                 return true;
         return false;
     }
+
+    // The last staggered glyph can finish moving before the emphasis window closes.
+    // Count crossed boundaries so overlapping groups and backward seeks cannot reuse
+    // a recording made with a different set of emphasized glyphs.
+    internal bool TryGetSettledPhase(double time, out int phase)
+    {
+        phase = 0;
+        if (_tokenGroups is not null) return false;
+        foreach (var group in _groups)
+        {
+            if (group.Count == 0 || time < group.ActiveFrom) continue;
+            phase++;
+            if (time > group.ActiveUntil)
+            {
+                phase++;
+                continue;
+            }
+
+            var elapsed = Elapsed(group, group.Count - 1, time);
+            if (elapsed < group.Duration || elapsed + FloatLead < group.Duration * FloatDurationScale)
+                return false;
+        }
+        return true;
+    }
+
+    private static float Elapsed(LyricEmphasisGroup group, int index, double time) =>
+        (float)(time - group.Start) - group.Duration / 2.5f / group.Count * index;
 
     public bool TrySample(int clusterIndex, double time, float fontSize, out LyricEmphasisSample sample)
     {
@@ -151,7 +185,7 @@ internal sealed class LyricEmphasisPlan
 
         var em = Math.Max(1f, fontSize);
         var charIndex = _clusterIndexes[clusterIndex];
-        var charElapsed = (float)(time - group.Start) - group.Duration / 2.5f / group.Count * charIndex;
+        var charElapsed = Elapsed(group, charIndex, time);
         var progress = Math.Clamp(charElapsed / group.Duration, 0f, 1f);
         var strength = Ease(progress);
         var floatProgress = Math.Clamp((charElapsed + FloatLead) / (group.Duration * FloatDurationScale), 0f, 1f);
