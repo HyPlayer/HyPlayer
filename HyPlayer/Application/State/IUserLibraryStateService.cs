@@ -11,7 +11,8 @@ public interface IUserLibraryStateService
     IReadOnlyList<ContainerBase> UserPlaylists { get; }
 
     void Clear();
-    void UpdateFromNavigationGroups(IReadOnlyList<ProviderLibraryNavigationGroup> groups);
+    void UpdateFromNavigationGroups(IReadOnlyList<ProviderLibraryNavigationGroup> groups, string? ownerId = null);
+    IReadOnlyList<ContainerBase>? TakeRecentPlaylists(string? ownerId);
     ContainerBase? FindUserPlaylist(string? playlistId);
     bool IsLikedSongsPlaylist(string? playlistId);
 }

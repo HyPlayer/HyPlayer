@@ -22,6 +22,9 @@ using HyPlayer.Domain;
 using HyPlayer.Domain.Lyrics;
 using HyPlayer.Domain.Settings;
 using HyPlayer.NeteaseProvider.LocalMusic;
+using HyPlayer.NeteaseProvider.Models;
+using HyPlayer.Platform.Downloads;
+using HyPlayer.Platform.Playback.MediaSources;
 using HyPlayer.Platform.Runtime;
 using HyPlayer.Platform.Storage.Audio;
 using HyPlayer.Platform.Xaml;
@@ -29,6 +32,7 @@ using HyPlayer.PlayCore.Abstraction.Interfaces.ProvidableItem;
 using HyPlayer.PlayCore.Abstraction.Interfaces.Provider;
 using HyPlayer.PlayCore.Abstraction.Models;
 using HyPlayer.PlayCore.Abstraction.Models.Lyric;
+using HyPlayer.PlayCore.Abstraction.Models.Resources;
 using HyPlayer.PlayCore.Abstraction.Models.SingleItems;
 using Microsoft.Toolkit.Uwp.Helpers;
 using TagLib;
@@ -63,7 +67,9 @@ public sealed partial class DownloadObject : ObservableObject
     private readonly INotificationService _notification;
     private readonly SingleSongBase _providerSong;
     private readonly IResourceQualityTagProvidable _qualityTagProvider;
+    private readonly NeteaseSongUrlResolver? _urlResolver;
     private readonly DownloadSettings _downloadSettings;
+    private readonly ApiSettings _apiSettings;
     private readonly LyricSettings _lyricSettings;
     private readonly IUIThreadDispatcher _uiThreadDispatcher;
     private int _downloadBitrate;
@@ -94,16 +100,19 @@ public sealed partial class DownloadObject : ObservableObject
         INotificationService notification,
         IUIThreadDispatcher uiThreadDispatcher,
         DownloadSettings downloadSettings,
+        ApiSettings apiSettings,
         LyricSettings lyricSettings,
         HttpClient httpClient,
         ILyricProvidable lyricProvider,
         IEnumerable<IMusicResourceProvidable> musicResourceProviders,
         IResourceQualityTagProvidable qualityTagProvider,
-        IDiagnosticsStateService diagnostics)
+        IDiagnosticsStateService diagnostics,
+        NeteaseSongUrlResolver? urlResolver = null)
     {
         _notification = notification;
         _uiThreadDispatcher = uiThreadDispatcher;
         _downloadSettings = downloadSettings;
+        _apiSettings = apiSettings;
         _lyricSettings = lyricSettings;
         _httpClient = httpClient;
         _lyricProvider = lyricProvider;
@@ -111,6 +120,7 @@ public sealed partial class DownloadObject : ObservableObject
                                   throw new ArgumentNullException(nameof(musicResourceProviders));
         _qualityTagProvider = qualityTagProvider;
         _diagnostics = diagnostics;
+        _urlResolver = urlResolver;
         _providerSong = song;
         AlbumName = song.Album?.Name ?? string.Empty;
         _downloadArtistNames = GetProviderArtistNames(song);
@@ -119,7 +129,7 @@ public sealed partial class DownloadObject : ObservableObject
         var trackMetadata = song as IHasTrackMetadata;
         _downloadTrackId = trackMetadata?.TrackNumber ?? 0;
         _downloadCdName = trackMetadata?.DiscName;
-        _downloadSongId = song.ActualId ?? string.Empty;
+        _downloadSongId = NeteaseTrack.IdOf(song) ?? string.Empty;
         _downloadAlbumId = string.IsNullOrWhiteSpace(song.Album?.ActualId)
             ? null
             : song.ProviderId + ":" + song.Album.ActualId;
@@ -140,9 +150,16 @@ public sealed partial class DownloadObject : ObservableObject
 
     public string FullPath { get; set; }
 
+    public SingleSongBase ProviderSong => _providerSong;
+
     public string SongName { get; }
 
     public string ArtistText => string.Join(';', _downloadArtistNames);
+
+    public override string ToString()
+    {
+        return string.IsNullOrWhiteSpace(ArtistText) ? SongName : $"{SongName} - {ArtistText}";
+    }
 
     public string AlbumName { get; }
 
@@ -251,7 +268,7 @@ public sealed partial class DownloadObject : ObservableObject
         {
             try
             {
-                if (_lyricSettings.DownloadLyric)
+                if (_lyricSettings.DownloadLyric && _providerSong is not NeteaseRadioProgram)
                     await DownloadLyric().ConfigureAwait(false);
                 if (_downloadSettings.WriteDownloadFileInfo)
                     await WriteInfoToFile().ConfigureAwait(false);
@@ -259,6 +276,8 @@ public sealed partial class DownloadObject : ObservableObject
                     Status = DownloadStatus.Error;
                 else if (!_removed)
                 {
+                    if (_providerSong.ProviderId == "ncm")
+                        await DownloadedTrackIndex.RecordAsync(_downloadSongId, ResultFile).ConfigureAwait(false);
                     Status = DownloadStatus.Finished;
                     await _uiThreadDispatcher.TryRunAsync(() =>
                     {
@@ -297,7 +316,7 @@ public sealed partial class DownloadObject : ObservableObject
                 using var streamAbstraction = await UwpStorageFileAbstraction.OpenAsync(ResultFile, writable: true);
                 using var file = TagLibHelper.Create(streamAbstraction, "." + _downloadFormat);
                 if (_downloadSettings.Write163Info)
-                    The163KeyHelper.TrySetMusicInfo(file.Tag, _providerSong, _downloadBitrate, _downloadFormat);
+                    The163KeyHelper.TrySetMusicInfo(file.Tag, NeteaseTrack.Of(_providerSong), _downloadBitrate, _downloadFormat);
                 //写相关信息
                 file.Tag.Album = AlbumName;
                 file.Tag.Performers = _downloadArtistNames;
@@ -359,7 +378,7 @@ public sealed partial class DownloadObject : ObservableObject
                     Message = "写入音乐信息时出现错误" + ex.Message;
                 });
                 _diagnostics.AddError("写入音乐信息时出现错误" + ex.Message);
-                _notification.ShowMessage("写入信息错误: " + ex.Message, (ex.InnerException ?? new Exception()).Message);
+                _notification.ShowException("写入信息错误", ex);
             }
         });
     }
@@ -406,7 +425,7 @@ public sealed partial class DownloadObject : ObservableObject
                     HasPaused = true;
                     Progress = 100;
                 });
-                _notification.ShowMessage("下载歌词错误: " + ex.Message);
+                _notification.ShowException("下载歌词错误", ex);
             }
         });
     }
@@ -555,7 +574,11 @@ public sealed partial class DownloadObject : ObservableObject
                 return;
             }
 
-            var musicResource = await musicResourceProvider.GetMusicResourceAsync(_providerSong, qualityTag);
+            var musicResource = await ResolveMusicResourceAsync(
+                musicResourceProvider,
+                qualityTag,
+                _downloadSettings.PreferDolbyAtmos,
+                _downloadCancellation.Token);
 
             if (musicResource?.Uri is null)
             {
@@ -566,6 +589,18 @@ public sealed partial class DownloadObject : ObservableObject
                     HasError = true;
                     HasPaused = true;
                     Progress = 100;
+                });
+                return;
+            }
+
+            if (ShouldSkipTrial(musicResource, _apiSettings.JumpVipSongDownloading))
+            {
+                Status = DownloadStatus.Paused;
+                _ = _uiThreadDispatcher.TryRunAsync(() =>
+                {
+                    HasPaused = true;
+                    Progress = 100;
+                    Message = "VIP 试听歌曲, 跳过";
                 });
                 return;
             }
@@ -666,7 +701,74 @@ public sealed partial class DownloadObject : ObservableObject
         return song.CreatorList?.Where(name => !string.IsNullOrWhiteSpace(name)).ToArray() ?? [];
     }
 
-    private static string NormalizeAudioExtension(string? extension)
+    internal Task<MusicResourceBase?> ResolveMusicResourceAsync(
+        IMusicResourceProvidable musicResourceProvider,
+        ResourceQualityTag? qualityTag,
+        CancellationToken ct)
+    {
+        return ResolveMusicResourceAsync(
+            musicResourceProvider,
+            qualityTag,
+            _downloadSettings.PreferDolbyAtmos,
+            ct);
+    }
+
+    internal async Task<MusicResourceBase?> ResolveMusicResourceAsync(
+        IMusicResourceProvidable musicResourceProvider,
+        ResourceQualityTag? qualityTag,
+        bool preferDolbyAtmos,
+        CancellationToken ct)
+    {
+        if (preferDolbyAtmos
+            && _providerSong.ProviderId == "ncm"
+            && !string.IsNullOrWhiteSpace(_downloadSongId)
+            && _urlResolver is not null)
+        {
+            ResolvedSongUrl? dolby = null;
+            try
+            {
+                dolby = await _urlResolver.TryRequestDolbyAsync(_downloadSongId, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+            }
+
+            if (dolby is not null)
+            {
+                var uri = dolby.Uri;
+                var url = uri.ToString();
+                if (_apiSettings.UseHttpWhenGettingSongs &&
+                    url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (Uri.TryCreate("http://" + url["https://".Length..], UriKind.Absolute, out var httpUri))
+                        uri = httpUri;
+                }
+
+                var songUrl = dolby.Item;
+                return new NeteaseMusicResource
+                {
+                    Md5 = songUrl.Md5,
+                    Size = songUrl.Size,
+                    BitRate = songUrl.BitRate,
+                    EncodeType = songUrl.EncodeType,
+                    Time = songUrl.Time,
+                    MusicType = songUrl.Type,
+                    ExtensionName = string.IsNullOrWhiteSpace(songUrl.Type) ? songUrl.EncodeType : songUrl.Type,
+                    Level = songUrl.Level,
+                    GainDb = songUrl.Gain,
+                    Peak = songUrl.Peak,
+                    IsTrial = songUrl.FreeTrialInfo is not null,
+                    Uri = uri
+                };
+            }
+        }
+
+        return await musicResourceProvider
+            .GetMusicResourceAsync(NeteaseTrack.Of(_providerSong), qualityTag, ct)
+            .ConfigureAwait(false);
+    }
+
+    internal static string NormalizeAudioExtension(string? extension)
     {
         if (string.IsNullOrWhiteSpace(extension))
             throw new InvalidDataException("下载 API 未返回音频文件格式");
@@ -675,6 +777,7 @@ public sealed partial class DownloadObject : ObservableObject
         return normalized switch
         {
             "mp3" or "flac" or "ape" or "m4a" or "wav" or "aac" => normalized,
+            "mp4" => "m4a",
             _ => throw new InvalidDataException($"下载 API 返回了不支持的音频文件格式: {extension}")
         };
     }
@@ -689,6 +792,11 @@ public sealed partial class DownloadObject : ObservableObject
         return result is IResourceResultOf<Uri?> uriResult
             ? (await uriResult.GetResourceAsync())?.ToString()
             : null;
+    }
+
+    internal static bool ShouldSkipTrial(MusicResourceBase resource, bool skipTrials)
+    {
+        return skipTrials && resource is IAudioTrialMetadata { IsTrial: true };
     }
 
     private static async Task<string?> GetLyricTextAsync(IEnumerable<RawLyricInfo> lyrics, LyricType type, bool word)

@@ -39,6 +39,24 @@ public sealed class AudioGainCalculatorTests
     }
 
     [Test]
+    public void Missing_or_unusable_gain_keeps_the_previous_linear_gain()
+    {
+        const double previous = 0.42d;
+        EnsureClose(AudioGainCalculator.Calculate(null, true), 1d);
+        EnsureClose(AudioGainCalculator.Calculate(null, true, previous), previous);
+        EnsureClose(AudioGainCalculator.Calculate(new FakeAudioGainMetadata(true, null, 1d), true, previous), previous);
+        EnsureClose(AudioGainCalculator.Calculate(new FakeAudioGainMetadata(true, double.NaN, null), true, previous), previous);
+        EnsureClose(AudioGainCalculator.Calculate(new FakeAudioGainMetadata(false, -9d, 1d), true, previous), previous);
+        EnsureClose(AudioGainCalculator.Calculate(null, false, previous), 1d);
+    }
+
+    [Test]
+    public void Explicit_zero_gain_replaces_the_previous_gain()
+    {
+        EnsureClose(AudioGainCalculator.Calculate(new FakeAudioGainMetadata(true, 0d, null), true, 0.42d), 1d);
+    }
+
+    [Test]
     public void Disabled_or_unsupported_metadata_is_not_applied()
     {
         var supported = new FakeAudioGainMetadata(true, -9d, 1d);
@@ -50,7 +68,7 @@ public sealed class AudioGainCalculatorTests
 
     private static void EnsureClose(double actual, double expected)
     {
-        if (Math.Abs(actual - expected) > 0.000001d)
+        if (!double.IsFinite(actual) || Math.Abs(actual - expected) > 0.000001d)
             throw new InvalidOperationException($"Expected {expected}, but got {actual}.");
     }
 

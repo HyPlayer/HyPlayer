@@ -8,11 +8,14 @@
     xmlns:core="using:Microsoft.Xaml.Interactivity"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:frieren="using:Microsoft.Toolkit.Uwp.UI.Controls"
+    xmlns:hyplayer="using:HyPlayer.Platform.Xaml"
     xmlns:interactivity="using:Microsoft.Xaml.Interactivity"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:media="using:CommunityToolkit.WinUI.Media"
     xmlns:muxc="using:Microsoft.UI.Xaml.Controls"
+    xmlns:settings="using:HyPlayer.Domain.Settings"
     xmlns:ui="using:CommunityToolkit.WinUI"
+    xmlns:uiControls="using:HyPlayer.UI.Controls"
     NavigationCacheMode="Disabled"
     mc:Ignorable="d">
     <Page.Resources>
@@ -28,26 +31,47 @@
                         TintLuminosityOpacity="0.5"
                         TintOpacity="0.5" />
                     <DataTemplate x:Key="ListItemTemplate" x:DataType="classes:SimpleListItem">
-                        <ListViewItem CornerRadius="0" Style="{StaticResource ListViewItemStyle}">
+                        <ListViewItem
+                            Padding="12,0"
+                            HorizontalContentAlignment="Stretch"
+                            CornerRadius="0">
                             <Grid Margin="0,5" HorizontalAlignment="Stretch">
+                                <frieren:ImageEx
+                                    x:Name="RectangleImageBack"
+                                    Height="82"
+                                    Margin="0"
+                                    x:Load="{x:Bind hyplayer:XamlHelpers.UISettings.ItemOfListBackgroundAcrylicBlur}"
+                                    CornerRadius="12"
+                                    IsCacheEnabled="False"
+                                    Stretch="UniformToFill">
+                                    <frieren:ImageEx.Source>
+                                        <BitmapImage UriSource="{x:Bind CoverUri, Mode=OneTime}" />
+                                    </frieren:ImageEx.Source>
+                                </frieren:ImageEx>
+                                <Rectangle
+                                    x:Name="RectangleImageAcrylic"
+                                    Margin="0,-1,0,-1"
+                                    x:Load="{x:Bind hyplayer:XamlHelpers.UISettings.ItemOfListBackgroundAcrylicBlur}"
+                                    Fill="{ThemeResource SystemControlAcrylicElementBrush}"
+                                    RadiusX="10"
+                                    RadiusY="10" />
                                 <Grid
                                     Grid.Column="0"
                                     Background="Transparent"
                                     Tag="{x:Bind Route}"
                                     Tapped="SonglistItem_Tapped">
                                     <StackPanel Orientation="Horizontal">
-                                        <frieren:ImageEx
-                                            x:Name="ImageRect"
+                                        <Border
                                             Width="70"
                                             Height="70"
                                             Margin="8,0,0,0"
-                                            CornerRadius="8"
-                                            IsCacheEnabled="False"
-                                            Stretch="UniformToFill">
-                                            <frieren:ImageEx.Source>
-                                                <BitmapImage UriSource="{x:Bind CoverUri, Mode=OneTime}" />
-                                            </frieren:ImageEx.Source>
-                                        </frieren:ImageEx>
+                                            CornerRadius="8">
+                                            <Image Stretch="UniformToFill">
+                                                <Image.Source>
+                                                    <BitmapImage UriSource="{x:Bind CoverUri}" />
+                                                </Image.Source>
+                                            </Image>
+                                        </Border>
                                         <Grid Padding="7,0,0,0">
                                             <Grid.RowDefinitions>
                                                 <RowDefinition />
@@ -141,18 +165,29 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <Grid Grid.Row="0">
-                    <Grid x:Name="AcrylicGrid">
-                        <Border x:Name="RectangleImageBack">
+                    <Grid x:Name="AcrylicGrid" Visibility="{x:Bind settings:UISettings.AcrylicAvailability}">
+                        <Border x:Name="RectangleImageBack" x:Load="{x:Bind hyplayer:XamlHelpers.UISettings.ListHeaderAcrylicBlur}">
                             <Border.Background>
-                                <ImageBrush Stretch="UniformToFill">
-                                    <ImageBrush.ImageSource>
-                                        <BitmapImage UriSource="{x:Bind ViewModel.User.AvatarUrl, Mode=OneWay}" />
-                                    </ImageBrush.ImageSource>
-                                </ImageBrush>
+                                <ImageBrush ImageSource="{x:Bind ProfileAvatar}" Stretch="UniformToFill" />
                             </Border.Background>
                         </Border>
-                        <Border x:Name="RectangleImageAcrylic" Background="{ThemeResource MePageAcrylicBrush}" />
+                        <Border
+                            x:Name="RectangleImageAcrylic"
+                            x:Load="{x:Bind hyplayer:XamlHelpers.UISettings.ListHeaderAcrylicBlur}"
+                            Background="{ThemeResource MePageAcrylicBrush}" />
                     </Grid>
+                    <Border x:Name="RectangleImageFallback" Visibility="{x:Bind settings:UISettings.AcrylicAvailability, Converter={StaticResource BoolToVisibilityInverseConverter}}">
+                        <Border.Background>
+                            <ImageBrush Stretch="UniformToFill">
+                                <ImageBrush.ImageSource>
+                                    <BitmapImage
+                                        x:Name="ProfileAvatar"
+                                        DecodePixelWidth="320"
+                                        UriSource="{x:Bind ViewModel.User.AvatarUrl, Mode=OneWay}" />
+                                </ImageBrush.ImageSource>
+                            </ImageBrush>
+                        </Border.Background>
+                    </Border>
 
                     <controls:DockPanel
                         x:Name="GridPersonalInformation"
@@ -164,7 +199,8 @@
                             Height="120"
                             Margin="20"
                             controls:DockPanel.Dock="Left"
-                            ProfilePicture="{x:Bind ViewModel.User.AvatarUrl, Mode=OneWay}">
+                            ProfilePicture="{x:Bind ProfileAvatar}"
+                            RightTapped="UserAvatar_OnRightTapped">
                             <ui:Effects.Shadow>
                                 <media:AttachedCardShadow
                                     CornerRadius="60"
@@ -190,6 +226,7 @@
                                 Foreground="{ThemeResource ApplicationForegroundThemeBrush}"
                                 IsTextSelectionEnabled="True"
                                 Text="{x:Bind ViewModel.User.Description, Mode=OneWay}" />
+                            <uiControls:LoadStateView HorizontalAlignment="Left" State="{x:Bind ViewModel.ProfileLoad}" />
                         </StackPanel>
                     </controls:DockPanel>
                 </Grid>
@@ -229,6 +266,7 @@
 
                         </StackPanel>
                         <muxc:ItemsRepeater
+                            VerticalCacheLength="0.25"
                             x:Name="MySongListBox"
                             Margin="0,60,0,0"
                             ItemTemplate="{StaticResource ListItemTemplate}"
@@ -237,6 +275,11 @@
                                 <muxc:StackLayout Orientation="Vertical" />
                             </muxc:ItemsRepeater.Layout>
                         </muxc:ItemsRepeater>
+                        <uiControls:LoadStateView
+                            MinHeight="150"
+                            Margin="0,60,0,20"
+                            VerticalAlignment="Top"
+                            State="{x:Bind ViewModel.MyPlaylistLoad}" />
 
                     </Grid>
                     <Grid
@@ -260,6 +303,7 @@
                                 Text="收藏歌单" />
                         </StackPanel>
                         <muxc:ItemsRepeater
+                            VerticalCacheLength="0.25"
                             x:Name="LikedSongList"
                             Margin="0,60,10,0"
                             HorizontalAlignment="Stretch"
@@ -271,6 +315,11 @@
                             </muxc:ItemsRepeater.Layout>
 
                         </muxc:ItemsRepeater>
+                        <uiControls:LoadStateView
+                            MinHeight="150"
+                            Margin="0,60,0,20"
+                            VerticalAlignment="Top"
+                            State="{x:Bind ViewModel.LikedPlaylistLoad}" />
                     </Grid>
                 </Grid>
             </Grid>

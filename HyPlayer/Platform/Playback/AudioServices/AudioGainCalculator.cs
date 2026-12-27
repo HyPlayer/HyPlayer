@@ -12,10 +12,12 @@ internal static class AudioGainCalculator
     internal const double MaximumGainDb = 12d;
     private const double MaximumReasonablePeak = 4d;
 
-    internal static double Calculate(IAudioGainMetadata? metadata, bool enabled)
+    internal static double Calculate(IAudioGainMetadata? metadata, bool enabled, double previousGain = 1d)
     {
-        if (!enabled || metadata is not { SupportsAudioGain: true, GainDb: { } providerGainDb })
-            return 1d;
+        if (!enabled) return 1d;
+        if (metadata is not { SupportsAudioGain: true, GainDb: { } providerGainDb } ||
+            !double.IsFinite(providerGainDb))
+            return previousGain;
 
         return Calculate(providerGainDb, metadata.Peak);
     }

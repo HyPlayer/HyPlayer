@@ -1,0 +1,20 @@
+name: Mark published Release as Latest
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  latest:
+    if: >-
+      !github.event.release.draft && !github.event.release.prerelease &&
+      contains(github.event.release.body, '<!-- hyplayer-latest-on-publish -->')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Mark this release as Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -f make_latest=true --silent

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
@@ -313,6 +314,7 @@ public sealed partial class WidgetPage : Page
             RollingCalculator.LyricifyRollingCalculator => new LyricifyRollingCalculator(),
             RollingCalculator.SyncRollingCalculator => new SyncRollingCalculator(),
             RollingCalculator.CircleEaseRollingCalculator => new CircleEaseRollingCalculator(),
+            RollingCalculator.PerLineSpringRollingCalculator => new PerLineSpringRollingCalculator(),
             _ => new ElasticEaseRollingCalculator()
         };
         _lyricBox.Context.Effects.TransliterationScanning = _setting.LyricRenderTransliterationScanning;
@@ -348,13 +350,17 @@ public sealed partial class WidgetPage : Page
         _lyricEventsRegistered = false;
     }
 
+    private readonly LyricClock _lyricClock = new();
+    private readonly LyricTrackGuard _lyricTrackGuard = new();
+
     private void LyricBox_OnBeforeRender(LyricRenderView view)
     {
-        if (_player.PrimaryAudioInputNode == null) return;
         _lyricBox.Context.IsPlaying = _state.IsPlaying;
-        long position = 0;
-        if (_player.PrimaryAudioInputNode != null)
-            position = (long)_player.PrimaryAudioInputNode.Position.TotalMilliseconds;
+        if (_lyricTrackGuard.Holds(_state.NowPlayingProviderItem, Stopwatch.GetTimestamp())) return;
+        if (!_player.TryGetPrimaryClock(out var clock, out var current, out var speed)) return;
+        var seek = _positionChangedBySeeking;
+        var position = _lyricClock.Next(clock, current.TotalMilliseconds,
+            _player.GlobalPlaybackStatus == PlaybackStatus.Playing, speed, seek);
         if (position < _lyricBox.Context.CurrentLyricTime)
         {
             _lyricBox.Context.CurrentLyricTime = position;
@@ -365,7 +371,7 @@ public sealed partial class WidgetPage : Page
             _lyricBox.Context.CurrentLyricTime = position;
         }
 
-        _lyricBox.Context.IsSeek = _positionChangedBySeeking;
+        _lyricBox.Context.IsSeek = seek;
         _positionChangedBySeeking = false;
     }
 
@@ -395,21 +401,23 @@ public sealed partial class WidgetPage : Page
     private void LoadLyrics()
     {
         var lyricInfo = _lyricService.CurrentLyricInfo;
-        var durationMs = _player.PrimaryAudioInputNode?.Duration.TotalMilliseconds ?? 0;
+        var durationMs = _player.PrimaryDuration.TotalMilliseconds;
         if (_state.LyricInfo.PureLyricInfo is not HyALRCLyricInfo alrcLyricInfo)
             _lyricBox.SetLyricLines(LrcConverter.Convert(
-                Utils.ConvertToALRC(_state.LyricInfo.Lyrics,
-                    _player.PrimaryAudioInputNode?.Duration.TotalMilliseconds ?? 0),
+                Utils.ConvertToALRC(_state.LyricInfo.Lyrics, durationMs),
                 _state.LyricInfo.LyricMetadata,
                 _state.LyricInfo.SongMetadata,
-                _setting.OptimizeLyric));
+                _setting.OptimizeLyric,
+                _setting.GetInterludeBarThresholdMs()));
         else
             _lyricBox.SetLyricLines(LrcConverter.Convert(
                 alrcLyricInfo.ALRC,
                 alrcLyricInfo.LyricMetadata,
                 alrcLyricInfo.SongMetadata,
-                _setting.OptimizeLyric));
+                _setting.OptimizeLyric,
+                _setting.GetInterludeBarThresholdMs()));
         _lyricBox.ReflowTime(0);
+        _lyricTrackGuard.Adopt(_state.NowPlayingProviderItem);
         _ = Dispatcher.RunAsync(
             CoreDispatcherPriority.Normal,
             () => { _lyricBox.Redesign((float)LyricView.ActualWidth, (float)LyricView.ActualHeight, LyricView.Dpi); });

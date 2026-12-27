@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using HyPlayer.PlayCore.Abstraction.Interfaces.ProvidableItem;
@@ -12,6 +13,8 @@ public sealed class UserLibraryStateService(
 {
     private readonly List<ContainerBase> _ownedPlaylists = [];
     private readonly List<ContainerBase> _subscribedPlaylists = [];
+    private string? _pendingOwnerId;
+    private long _updatedAt;
 
     public ContainerBase? LikedSongsPlaylist { get; private set; }
     public IReadOnlyList<ContainerBase> OwnedPlaylists => _ownedPlaylists;
@@ -22,12 +25,22 @@ public sealed class UserLibraryStateService(
 
     public void Clear()
     {
+        _pendingOwnerId = null;
         LikedSongsPlaylist = null;
         _ownedPlaylists.Clear();
         _subscribedPlaylists.Clear();
     }
 
-    public void UpdateFromNavigationGroups(IReadOnlyList<ProviderLibraryNavigationGroup> groups)
+    // Login refreshes the navigation library just before opening the profile.
+    // Hand it off once, without keeping a second copy or caching later refreshes.
+    public IReadOnlyList<ContainerBase>? TakeRecentPlaylists(string? ownerId)
+    {
+        if (string.IsNullOrEmpty(ownerId) || ownerId != _pendingOwnerId) return null;
+        _pendingOwnerId = null;
+        return Environment.TickCount64 - _updatedAt <= 30_000 ? UserPlaylists : null;
+    }
+
+    public void UpdateFromNavigationGroups(IReadOnlyList<ProviderLibraryNavigationGroup> groups, string? ownerId = null)
     {
         Clear();
 
@@ -54,6 +67,12 @@ public sealed class UserLibraryStateService(
 
             if (item is not IHasLibraryState libraryState || libraryState.IsOwnedByCurrentUser)
                 AddUnique(_ownedPlaylists, ownedIds, item);
+        }
+
+        if (_ownedPlaylists.Count + _subscribedPlaylists.Count > 0)
+        {
+            _pendingOwnerId = ownerId;
+            _updatedAt = Environment.TickCount64;
         }
     }
 

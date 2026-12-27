@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using HyPlayer.LyricRenderer.Abstraction.Render;
+using HyPlayer.LyricRenderer.Text;
 using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Text;
 
 namespace HyPlayer.LyricRenderer.Abstraction;
 
@@ -38,7 +40,29 @@ public class RenderContext
     /// <summary>
     ///     播放时间 单位毫秒
     /// </summary>
-    public long CurrentLyricTime { get; set; }
+    public long CurrentLyricTime
+    {
+        get => _currentLyricTime;
+        set
+        {
+            _currentLyricTime = value;
+            _lyricTimeFraction = 0;
+        }
+    }
+
+    public double PreciseLyricTime
+    {
+        get => _currentLyricTime + _lyricTimeFraction;
+        set
+        {
+            var whole = System.Math.Floor(value);
+            _currentLyricTime = (long)whole;
+            _lyricTimeFraction = value - whole;
+        }
+    }
+
+    private long _currentLyricTime;
+    private double _lyricTimeFraction;
 
     /// <summary>
     ///     渲染时间刻 单位微秒
@@ -70,6 +94,8 @@ public class RenderContext
     ///     上一关键帧的偏移快照
     /// </summary>
     public List<LineRenderOffset> SnapshotRenderOffsets { get; } = new();
+
+    internal double SnapshotLyricTime { get; set; }
 
     /// <summary>
     ///     歌词滚动的缓动计算器
@@ -156,4 +182,21 @@ public class RenderContext
     ///     DPI
     /// </summary>
     public float Dpi { get; set; } = 96f;
+
+    // Selected by the host, separately from serialized numeric settings.
+    internal LyricGlyphEffects GlyphEffects { get; set; } = LyricGlyphEffects.Default;
+
+    // Creating the default DirectWrite parameters implicitly on the first text draw
+    // of every command list is expensive. Share them across this view's own sessions.
+    private CanvasTextRenderingParameters? _textParameters;
+    internal CanvasTextRenderingParameters TextParameters => _textParameters ??=
+        new CanvasTextRenderingParameters(CanvasTextRenderingMode.Default, CanvasTextGridFit.Default);
+
+    internal GlyphRunBuffers GlyphBuffers { get; } = new();
+
+    internal bool PerLineMotion { get; set; }
+
+    internal float PreviewFocus { get; set; }
+
+    internal int BlurCacheBudget { get; set; }
 }

@@ -1,6 +1,7 @@
 using AsyncAwaitBestPractices;
 using CommunityToolkit.Mvvm.DependencyInjection;
 using CommunityToolkit.WinUI.Helpers;
+using HyPlayer.Application.Loading;
 using HyPlayer.Application.Notifications;
 using HyPlayer.Domain.Comments;
 using HyPlayer.Domain.Music;
@@ -13,6 +14,7 @@ using HyPlayer.Features.Downloads.Services;
 using HyPlayer.Features.Playback.Services;
 using HyPlayer.Features.User;
 using HyPlayer.Features.Video;
+using HyPlayer.NeteaseProvider.Models;
 using HyPlayer.Platform.Runtime;
 using HyPlayer.Platform.Runtime.Background;
 using HyPlayer.Platform.Xaml;
@@ -40,7 +42,6 @@ using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Media;
 using ObservableCollections;
 using HyPlayer.UI.Lists.IncrementalLoading;
-using WinRT;
 using NavigationView = Microsoft.UI.Xaml.Controls.NavigationView;
 using NavigationViewItemInvokedEventArgs = Microsoft.UI.Xaml.Controls.NavigationViewItemInvokedEventArgs;
 
@@ -84,7 +85,20 @@ public sealed partial class ContainerItemsView : UserControl
     public static readonly DependencyProperty ExtraSelectionActionsProperty = DependencyProperty.Register(
         nameof(ExtraSelectionActions), typeof(IList), typeof(ContainerItemsView), new PropertyMetadata(null));
 
+    public static readonly DependencyProperty LoadingTextProperty = DependencyProperty.Register(
+        nameof(LoadingText), typeof(string), typeof(ContainerItemsView),
+        new PropertyMetadata("正在加载…", (d, _) => ((ContainerItemsView)d).UpdateLoadingState()));
+
+    public static readonly DependencyProperty EmptyTextProperty = DependencyProperty.Register(
+        nameof(EmptyText), typeof(string), typeof(ContainerItemsView),
+        new PropertyMetadata(LoadState.DefaultEmptyText, (d, _) => ((ContainerItemsView)d).UpdateLoadingState()));
+
+    public static readonly DependencyProperty ContainerLoadProperty = DependencyProperty.Register(
+        nameof(ContainerLoad), typeof(LoadState), typeof(ContainerItemsView),
+        new PropertyMetadata(null, (d, e) => ((ContainerItemsView)d).OnContainerLoadChanged(e.OldValue as LoadState)));
+
     private readonly IPlaybackControlService _control = Ioc.Default.GetRequiredService<IPlaybackControlService>();
+    private readonly ILoadEnvironment _loadEnvironment = Ioc.Default.GetRequiredService<ILoadEnvironment>();
     private readonly ProvidableItemDisplayResolver _displayResolver = ProvidableItemDisplayResolver.CreateDefault();
     private readonly SwitchingIncrementalSource<ProvidableItemRowViewModel> _rowsSource = new();
     private readonly IncrementalLoadingCollection<SwitchingIncrementalSource<ProvidableItemRowViewModel>, ProvidableItemRowViewModel> _rows;
@@ -93,12 +107,22 @@ public sealed partial class ContainerItemsView : UserControl
     private readonly IAppNavigator _navigator = Ioc.Default.GetRequiredService<IAppNavigator>();
     private readonly INotificationService _notification = Ioc.Default.GetRequiredService<INotificationService>();
     private readonly PlayCoreBase _playCore = Ioc.Default.GetRequiredService<PlayCoreBase>();
+    private readonly PlaybackRestriction _restriction = Ioc.Default.GetRequiredService<PlaybackRestriction>();
     private readonly ISongListQueueBuilder _queueBuilder = Ioc.Default.GetRequiredService<ISongListQueueBuilder>();
     private readonly UISettings _setting = Ioc.Default.GetRequiredService<UISettings>();
     private readonly PlaybackStateService _state = Ioc.Default.GetRequiredService<PlaybackStateService>();
     private readonly WeakEventListener<ContainerItemsView, object?, PropertyChangedEventArgs> _stateChangedListener;
     private readonly IBackgroundTaskRunner _taskRunner = Ioc.Default.GetRequiredService<IBackgroundTaskRunner>();
     private bool _isStateSubscribed;
+    private bool _isPlayingClickedRow;
+    private bool _isReleased;
+    private bool _isRowsLoadSuperseded;
+    private bool _isViewLoaded;
+    private int _moreAttempt;
+    private int _rowsAttempt;
+    private int _rowsCountAtLoadStart;
+    private LoadState? _subscribedContainerLoad;
+    private ProvidableItemRowViewModel? _queuedClick;
     private CancellationTokenSource? _eagerLoadCts;
 
     public ContainerItemsView()
@@ -109,7 +133,8 @@ public sealed partial class ContainerItemsView : UserControl
             RowsLoadingStarted,
             RowsLoadCompleted,
             RowsLoadFailed);
-        State = new ContainerItemsViewState(_rows);
+        State = new ContainerItemsViewState(_rows, _loadEnvironment);
+        State.Load.PropertyChanged += Load_PropertyChanged;
         InitializeComponent();
         _stateChangedListener = new WeakEventListener<ContainerItemsView, object?, PropertyChangedEventArgs>(this)
         {
@@ -176,16 +201,22 @@ public sealed partial class ContainerItemsView : UserControl
         set => SetValue(GreedyLoadProperty, value);
     }
 
-    private bool IsLoading
+    public string LoadingText
     {
-        get => State.IsLoading;
-        set => State.IsLoading = value;
+        get => (string)GetValue(LoadingTextProperty);
+        set => SetValue(LoadingTextProperty, value);
     }
 
-    private bool HasMore
+    public string EmptyText
     {
-        get => State.HasMore;
-        set => State.HasMore = value;
+        get => (string)GetValue(EmptyTextProperty);
+        set => SetValue(EmptyTextProperty, value);
+    }
+
+    public LoadState? ContainerLoad
+    {
+        get => (LoadState?)GetValue(ContainerLoadProperty);
+        set => SetValue(ContainerLoadProperty, value);
     }
 
     public SongListQueueScope QueueScope
@@ -223,7 +254,7 @@ public sealed partial class ContainerItemsView : UserControl
         }
 
         var songs = LoadedProviderSongs.ToList();
-        if (songs.Count == 0) return;
+        if (songs.Count == 0 || !_restriction.Allows(PlaybackRequest.PlayItems, songs)) return;
 
         await _control.StopAsync();
         await _control.ClearQueueAsync();
@@ -240,7 +271,7 @@ public sealed partial class ContainerItemsView : UserControl
         }
 
         var songs = LoadedProviderSongs.ToList();
-        if (songs.Count > 0)
+        if (songs.Count > 0 && _restriction.Allows(PlaybackRequest.PlayItems, songs))
             await _playCore.InsertSongRangeAsync(songs);
     }
 
@@ -253,8 +284,24 @@ public sealed partial class ContainerItemsView : UserControl
 
     private static void OnContainerChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if(((ContainerItemsView)d).Container != null)
-            ((ContainerItemsView)d).StartLoadForContainer();
+        var view = (ContainerItemsView)d;
+        if (view._isReleased)
+            return;
+
+        if (view.Container != null)
+        {
+            view.StartLoadForContainer();
+            return;
+        }
+
+        view.StopEagerLoading();
+        view._isRowsLoadSuperseded = view._rows.IsLoading;
+        view._rowsSource.Reset(null);
+        view._rows.Clear();
+        view.State.IsGrouped = false;
+        view.UpdateItemsSource();
+        view.State.Load.Cancel();
+        view.State.MoreLoad.Cancel();
     }
 
     private static void OnListHeaderChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -268,10 +315,96 @@ public sealed partial class ContainerItemsView : UserControl
         view.RestartEagerLoading();
     }
 
+    private void Load_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(LoadState.Phase))
+            UpdateLoadingState();
+    }
+
+    private void OnContainerLoadChanged(LoadState? previous)
+    {
+        if (previous is not null && ReferenceEquals(previous, _subscribedContainerLoad))
+            DetachContainerLoad();
+
+        if (_isViewLoaded)
+            AttachContainerLoad();
+        UpdateLoadingState();
+    }
+
+    private void AttachContainerLoad()
+    {
+        if (_isReleased || ReferenceEquals(_subscribedContainerLoad, ContainerLoad))
+            return;
+
+        DetachContainerLoad();
+        _subscribedContainerLoad = ContainerLoad;
+        if (_subscribedContainerLoad is not null)
+            _subscribedContainerLoad.PropertyChanged += Load_PropertyChanged;
+    }
+
+    private void DetachContainerLoad()
+    {
+        if (_subscribedContainerLoad is null)
+            return;
+
+        _subscribedContainerLoad.PropertyChanged -= Load_PropertyChanged;
+        _subscribedContainerLoad = null;
+    }
+
+    private void UpdateLoadingState()
+    {
+        if (LoadingPanel is null || _isReleased) return;
+        State.Load.LoadingText = LoadingText;
+        State.Load.EmptyText = EmptyText;
+        State.ActiveLoad = ContainerLoad is { IsVisible: true } containerLoad ? containerLoad : State.Load;
+        PositionLoadingPanel();
+    }
+
+    private void PositionLoadingPanel()
+    {
+        if (LoadingPanel.Visibility != Visibility.Visible || ActualHeight <= 0) return;
+        double headerBottom = 0;
+        try
+        {
+            if (HeaderPanel is { ActualHeight: > 0 })
+                headerBottom = HeaderPanel.TransformToVisual(this)
+                    .TransformPoint(new Point(0, HeaderPanel.ActualHeight)).Y;
+        }
+        catch
+        {
+        }
+
+        var top = Math.Clamp(headerBottom, 0, ActualHeight);
+        var bottomReserve = Math.Min(130, ActualHeight * 0.15);
+        var available = Math.Max(0, ActualHeight - top - bottomReserve);
+        var panelHeight = LoadingPanel.ActualHeight > 0 ? LoadingPanel.ActualHeight : 80;
+        LoadingPanelOffset.Y = available > panelHeight
+            ? top + (available - panelHeight) / 2 - (ActualHeight - panelHeight) / 2
+            : 0;
+    }
+
+    private void OnLoadingLayoutChanged(object sender, SizeChangedEventArgs e)
+    {
+        PositionLoadingPanel();
+    }
+
     private void ContainerItemsView_Loaded(object sender, RoutedEventArgs e)
     {
+        _isViewLoaded = true;
         AttachStateChanged();
         State.MultiSelect = false;
+        if (HeaderPanel is not null)
+        {
+            HeaderPanel.SizeChanged -= OnLoadingLayoutChanged;
+            HeaderPanel.SizeChanged += OnLoadingLayoutChanged;
+        }
+
+        SizeChanged -= OnLoadingLayoutChanged;
+        SizeChanged += OnLoadingLayoutChanged;
+        LoadingPanel.SizeChanged -= OnLoadingLayoutChanged;
+        LoadingPanel.SizeChanged += OnLoadingLayoutChanged;
+        AttachContainerLoad();
+        UpdateLoadingState();
         if (Rows.Count == 0 && _rows.HasMoreItems && !_rows.IsLoading)
             LoadFirstPageAsync().SafeFireAndForget();
         RestartEagerLoading();
@@ -279,8 +412,10 @@ public sealed partial class ContainerItemsView : UserControl
 
     private void ContainerItemsView_Unloaded(object sender, RoutedEventArgs e)
     {
+        _isViewLoaded = false;
         StopEagerLoading();
         DetachStateChanged();
+        DetachContainerLoad();
     }
 
     private void UpdateListHeader(UIElement? header)
@@ -299,6 +434,7 @@ public sealed partial class ContainerItemsView : UserControl
     private void StartLoadForContainer()
     {
         StopEagerLoading();
+        _isRowsLoadSuperseded = _rows.IsLoading;
         var source = ContainerIncrementalPageSource.Create(Container, DefaultPageSize);
         var mappedSource = source is null
             ? null
@@ -308,8 +444,8 @@ public sealed partial class ContainerItemsView : UserControl
                     _displayResolver.CreateRowAsync(item, index, cancellationToken));
         _rowsSource.Reset(mappedSource);
         _rows.Clear();
-        GroupedItems.Clear();
-        State.ActiveItemsSource = State.RowsView;
+        State.IsGrouped = ShouldGroupByDisc();
+        UpdateItemsSource();
         QueueScope = BuildQueueScope(Container);
         LoadFirstPageAsync().SafeFireAndForget();
     }
@@ -333,71 +469,73 @@ public sealed partial class ContainerItemsView : UserControl
 
     private async Task RetryLoadAsync()
     {
-        var source = ContainerIncrementalPageSource.Create(Container, DefaultPageSize);
-        var mappedSource = source is null
-            ? null
-            : new MappingIncrementalSource<ProvidableItemBase, ProvidableItemRowViewModel>(
-                source,
-                (item, index, cancellationToken) =>
-                    _displayResolver.CreateRowAsync(item, index, cancellationToken));
-        _rowsSource.Reset(mappedSource);
-        _rows.Clear();
-        await _rows.RefreshAsync();
+        if (_isReleased || _rows.IsLoading)
+            return;
+
+        await _rows.RetryAsync();
+        RestartEagerLoading();
     }
 
     private void RowsLoadingStarted()
     {
         State.CanRetry = false;
+        _rowsCountAtLoadStart = Rows.Count;
+        _isRowsLoadSuperseded = false;
+        if (Rows.Count == 0)
+        {
+            State.MoreLoad.Cancel();
+            _rowsAttempt = State.Load.Begin(RetryLoadAsync, out _);
+        }
+        else
+        {
+            _moreAttempt = State.MoreLoad.Begin(RetryLoadAsync, out _);
+        }
+
         SyncLoadState();
     }
 
     private void RowsLoadCompleted()
     {
-        RefreshVisibleRows();
-        QueueScope = BuildQueueScope(Container);
         SyncLoadState();
+        if (_isRowsLoadSuperseded)
+            return;
+
+        if (State.IsGrouped)
+            UpdateItemsSource();
+
+        UpdateCurrentItem(_state.NowPlayingProviderItem, _rowsCountAtLoadStart);
+        State.MoreLoad.Complete(_moreAttempt, true);
+        if (!State.Load.IsLoading)
+            return;
+
+        State.Load.Complete(_rowsAttempt, Rows.Count > 0);
     }
 
     private void RowsLoadFailed(Exception exception)
     {
         State.CanRetry = true;
-        _notification.ShowMessage(Rows.Count == 0 ? "加载列表失败" : "加载更多失败", exception.Message);
+        if (Rows.Count == 0)
+            State.Load.Fail(_rowsAttempt, exception);
+        else
+            State.MoreLoad.Fail(_moreAttempt, exception);
     }
 
     private void SyncLoadState()
     {
-        IsLoading = _rows.IsLoading;
-        HasMore = _rows.HasMoreItems;
+        State.IsLoading = _rows.IsLoading;
+        State.HasMore = _rows.HasMoreItems;
     }
 
     private void RefreshVisibleRows()
     {
         var filterText = FilterBox?.Text ?? string.Empty;
-        State.ApplyFilter(filterText);
-
-        RebuildGroups();
-        UpdateCurrentItem(_state.NowPlayingProviderItem);
+        if (State.ApplyFilter(filterText) && State.IsGrouped)
+            UpdateItemsSource(true);
     }
 
-    private void RebuildGroups()
+    private void UpdateItemsSource(bool refresh = false)
     {
-        GroupedItems.Clear();
-        State.ActiveItemsSource = State.RowsView;
-        if (!ShouldGroupByDisc())
-            return;
-
-        var grouped = VisibleRows
-            .Where(row => !string.IsNullOrWhiteSpace(row.GroupKey))
-            .GroupBy(row => row.GroupKey)
-            .OrderBy(group => group.Key)
-            .ToList();
-        if (grouped.Count <= 1)
-            return;
-
-        GroupedItems.AddRange(grouped.Select(group =>
-            new ProvidableItemRowGroup(group) { Key = group.Key }));
-
-        State.ActiveItemsSource = GroupedItemsViewSource.View;
+        State.ActiveItemsSource = AlbumTrackListSource.Resolve(State, GroupedItemsViewSource, refresh);
     }
 
     private bool ShouldGroupByDisc()
@@ -405,13 +543,16 @@ public sealed partial class ContainerItemsView : UserControl
         return Container?.TypeId == _knownTypeIds.AlbumTypeId;
     }
 
-    private void UpdateCurrentItem(SingleSongBase? providerItem)
+    private void UpdateCurrentItem(SingleSongBase? providerItem, int startIndex = 0)
     {
-        foreach (var row in Rows)
+        for (var i = startIndex; i < Rows.Count; i++)
+        {
+            var row = Rows[i];
             row.IsCurrent = providerItem is not null
                             && row.Item.ProviderId == providerItem.ProviderId
                             && row.Item.TypeId == providerItem.TypeId
                             && row.Item.ActualId == providerItem.ActualId;
+        }
     }
 
     private void FilterBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
@@ -443,7 +584,7 @@ public sealed partial class ContainerItemsView : UserControl
         if (!TryGetRow(e.ClickedItem, out var row)) return;
         if (ItemList.SelectionMode == ListViewSelectionMode.Multiple) return;
 
-        if (row.AsPlayableSong is { } clickedSong)
+        if (row.AsPlayableSong is not null)
         {
             if (!row.IsAvailable)
             {
@@ -451,10 +592,14 @@ public sealed partial class ContainerItemsView : UserControl
                 return;
             }
 
-            await _queueBuilder.BuildAndPlayAsync(
-                clickedSong,
-                GetEffectiveQueueScope(),
-                VisibleRows.Select(visibleRow => visibleRow.AsPlayableSong).OfType<SingleSongBase>().ToList());
+            ItemList.SelectedItem = row;
+            if (_isPlayingClickedRow)
+            {
+                _queuedClick = row;
+                return;
+            }
+
+            await PlayClickedRowAsync(row);
             return;
         }
 
@@ -462,36 +607,88 @@ public sealed partial class ContainerItemsView : UserControl
             await _navigator.NavigateAsync(route);
     }
 
+    private async Task PlayClickedRowAsync(ProvidableItemRowViewModel row)
+    {
+        while (row.AsPlayableSong is { } clickedSong)
+        {
+            _isPlayingClickedRow = true;
+            try
+            {
+                await _queueBuilder.BuildAndPlayAsync(
+                    clickedSong,
+                    GetEffectiveQueueScope(),
+                    VisibleRows.Select(visibleRow => visibleRow.AsPlayableSong).OfType<SingleSongBase>().ToList());
+            }
+            catch (Exception ex)
+            {
+                _notification.ShowFailure($"播放失败：{row.Title}", ex);
+            }
+            finally
+            {
+                _isPlayingClickedRow = false;
+            }
+
+            if (_queuedClick is not { } queued) return;
+            _queuedClick = null;
+            if (ReferenceEquals(queued, row)) return;
+            row = queued;
+        }
+    }
+
+    private ProvidableItemRowViewModel? _contextRow;
+
     private void More_Click(object sender, RoutedEventArgs e)
     {
-        Grid_RightTapped(((StackPanel)((Button)sender)?.Parent)?.Parent, null);
+        if (sender is FrameworkElement { DataContext: ProvidableItemRowViewModel row } anchor)
+            ShowRowMenu(row, anchor, new Point(0, anchor.ActualHeight));
     }
 
-    private void Grid_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    private void ItemList_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
-        var element = sender?.As<Grid>();
-        if (element == null) return;
-
-        if (ItemList.SelectionMode == ListViewSelectionMode.Single)
-            ItemList.SelectedItem = element.DataContext;
-
-        ItemList.ContextFlyout.ShowAt(element,
-            new FlyoutShowOptions { Position = e?.GetPosition(element) ?? new Point(element.ActualWidth, 80) });
+        if (FindItemContainer(e.OriginalSource) is not { Content: ProvidableItemRowViewModel row } anchor) return;
+        e.Handled = true;
+        ShowRowMenu(row, anchor, e.GetPosition(anchor));
     }
+
+    private void ItemList_ContextRequested(UIElement sender, ContextRequestedEventArgs e)
+    {
+        if (FindItemContainer(e.OriginalSource) is not { Content: ProvidableItemRowViewModel row } anchor) return;
+        e.Handled = true;
+        ShowRowMenu(row, anchor, e.TryGetPosition(anchor, out var point) ? point : new Point(0, anchor.ActualHeight));
+    }
+
+    private ListViewItem? FindItemContainer(object source)
+    {
+        for (var element = source as DependencyObject; element is not null && element != ItemList;
+             element = VisualTreeHelper.GetParent(element))
+            if (element is ListViewItem item && ItemsControl.ItemsControlFromItemContainer(item) == ItemList)
+                return item;
+        return null;
+    }
+
+    private void ShowRowMenu(ProvidableItemRowViewModel row, FrameworkElement anchor, Point point)
+    {
+        _contextRow = row;
+        RowMenu.ShowAt(anchor, new FlyoutShowOptions { Position = point });
+    }
+
+    private void RowMenu_Closed(object sender, object e) => _contextRow = null;
 
     private void ContextFlyout_Opening(object sender, object e)
     {
-        if (!TryGetSelectedRow(out var row)) return;
+        if (_contextRow is not { } row) return;
 
         FlyoutItemPlay.Visibility = CanPlay(row) ? Visibility.Visible : Visibility.Collapsed;
-        FlyoutItemAddToPlaylist.Visibility = row.AsPlayableSong is not null ? Visibility.Visible : Visibility.Collapsed;
+        FlyoutItemEnqueue.Visibility = row.AsPlayableSong is not null ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemNavigate.Visibility = TryBuildRoute(row) is not null ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemCreators.Visibility = row.CanOpenCreators ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemAlbum.Visibility = row.Album is not null ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemComments.Visibility = row.CanOpenComments ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemDownload.Visibility = row.CanDownload ? Visibility.Visible : Visibility.Collapsed;
         FlyoutItemRichMedia.Visibility = row.CanOpenRichMedia ? Visibility.Visible : Visibility.Collapsed;
-        FlyoutItemCollect.Visibility = row.CanCollect ? Visibility.Visible : Visibility.Collapsed;
+        FlyoutItemAddToSongList.Tag = Container is NeteasePersonalFMContainer
+            ? null : SongPlaylistMenu.GetSongId(row.AsPlayableSong);
+        FlyoutItemAddToSongList.Visibility = FlyoutItemAddToSongList.Tag is string ? Visibility.Visible : Visibility.Collapsed;
 
         if (sender is MenuFlyout flyout)
         {
@@ -540,9 +737,10 @@ public sealed partial class ContainerItemsView : UserControl
 
     private async void FlyoutItemPlay_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSelectedRow(out var row)) return;
+        if (_contextRow is not { } row) return;
         if (row.AsPlayableSong is { } song)
         {
+            if (!_restriction.Allows(PlaybackRequest.PlayItems, song)) return;
             await _playCore.InsertSongAsync(song);
             await _playCore.MovePointerToAsync(song);
             if (_playCore.CurrentSong is { } currentSong)
@@ -554,10 +752,10 @@ public sealed partial class ContainerItemsView : UserControl
             await _navigator.PlayAsync(resource);
     }
 
-    private void FlyoutItemAddToPlaylist_Click(object sender, RoutedEventArgs e)
+    private void FlyoutItemEnqueue_Click(object sender, RoutedEventArgs e)
     {
         var songs = GetSelectedRows().Select(row => row.AsPlayableSong).OfType<SingleSongBase>().ToList();
-        if (songs.Count == 0) return;
+        if (songs.Count == 0 || !_restriction.Allows(PlaybackRequest.PlayItems, songs)) return;
 
         _ = _playCore.InsertSongRangeAsync(songs, _state.NowPlayingIndex + 1);
         if (_state.ActiveStrategyId == "shn")
@@ -566,13 +764,13 @@ public sealed partial class ContainerItemsView : UserControl
 
     private async void FlyoutItemNavigate_Click(object sender, RoutedEventArgs e)
     {
-        if (TryGetSelectedRow(out var row) && TryBuildRoute(row) is { } route)
+        if (_contextRow is { } row && TryBuildRoute(row) is { } route)
             await _navigator.NavigateAsync(route);
     }
 
     private async void FlyoutItemCreators_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSelectedRow(out var row) || row.Creators.Count == 0) return;
+        if (_contextRow is not { } row || row.Creators.Count == 0) return;
         if (row.Creators.Count > 1)
             await new ArtistSelectDialog([.. row.Creators]).ShowAsync();
         else
@@ -581,13 +779,13 @@ public sealed partial class ContainerItemsView : UserControl
 
     private void FlyoutItemAlbum_Click(object sender, RoutedEventArgs e)
     {
-        if (TryGetSelectedRow(out var row) && row.Album?.ActualId is { Length: > 0 } albumId)
+        if (_contextRow is { } row && row.Album?.ActualId is { Length: > 0 } albumId)
             _navigation.Navigate(typeof(AlbumPage), albumId);
     }
 
     private void FlyoutItemComments_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSelectedRow(out var row)) return;
+        if (_contextRow is not { } row) return;
         var target = row.TypeId == _knownTypeIds.PlaylistTypeId
             ? CommentTarget.Playlist(row.ActualId)
             : row.TypeId == _knownTypeIds.RichMediaTypeId
@@ -605,14 +803,14 @@ public sealed partial class ContainerItemsView : UserControl
 
     private void FlyoutItemRichMedia_Click(object sender, RoutedEventArgs e)
     {
-        if (TryGetSelectedRow(out var row) && !string.IsNullOrWhiteSpace(row.RichMediaId))
+        if (_contextRow is { } row && !string.IsNullOrWhiteSpace(row.RichMediaId))
             _navigation.Navigate(typeof(MVPage), row.RichMediaId);
     }
 
-    private async void FlyoutItemCollect_Click(object sender, RoutedEventArgs e)
+    private async void FlyoutItemAddToSongList_Click(object sender, RoutedEventArgs e)
     {
-        if (TryGetSelectedRow(out var row))
-            await new SongListSelect(row.ActualId).ShowAsync();
+        if (sender is MenuFlyoutItem { Tag: string songId })
+            await new SongListSelect(songId).ShowAsync();
     }
 
     private void ToolbarNavigationView_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
@@ -791,16 +989,25 @@ public sealed partial class ContainerItemsView : UserControl
     /// </summary>
     public void ReleaseResources()
     {
+        if (_isReleased)
+            return;
+
+        _isReleased = true;
         StopEagerLoading();
         DetachStateChanged();
+        DetachContainerLoad();
+        ContainerLoad?.Cancel();
+        State.Load.PropertyChanged -= Load_PropertyChanged;
         _rowsSource.Dispose();
 
         _rows.OnStartLoading = null;
         _rows.OnEndLoading = null;
         _rows.OnError = null;
 
+        _queuedClick = null;
         State.ActiveItemsSource = null;
         ItemList.ItemsSource = null;
+        GroupedItemsViewSource.Source = null;
         HeaderContentControl.Content = null;
         ListHeader = null;
         Footer = null;
@@ -816,20 +1023,10 @@ public sealed partial class ContainerItemsView : UserControl
 
     private List<ProvidableItemRowViewModel> GetSelectedRows()
     {
-        var rows = ItemList.SelectedItems
-            .Select(item => TryGetRow(item, out var row) ? row : null)
-            .OfType<ProvidableItemRowViewModel>()
-            .ToList();
-        if (rows.Count == 0 && TryGetSelectedRow(out var selectedRow))
-            rows.Add(selectedRow);
-
-        return rows;
-    }
-
-    private bool TryGetSelectedRow(out ProvidableItemRowViewModel row)
-    {
-        var result = TryGetRow(ItemList.SelectedItem, out row);
-        return result;
+        if (_contextRow is not { } row) return [];
+        if (ItemList.SelectionMode != ListViewSelectionMode.Multiple || !ItemList.SelectedItems.Contains(row))
+            return [row];
+        return ItemList.SelectedItems.OfType<ProvidableItemRowViewModel>().ToList();
     }
 
     private static bool TryGetRow(object item, out ProvidableItemRowViewModel row)

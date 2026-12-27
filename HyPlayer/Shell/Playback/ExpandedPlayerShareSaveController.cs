@@ -72,7 +72,7 @@ public sealed class ExpandedPlayerShareSaveController
         }
         catch (Exception ex)
         {
-            _notification.ShowMessage("专辑封面保存失败", ex.Message);
+            _notification.ShowException("专辑封面保存失败", ex);
         }
     }
 

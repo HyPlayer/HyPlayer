@@ -38,6 +38,8 @@ public class AuthService : IAuthService
     private readonly PlaybackStateService _state;
     private readonly IBackgroundTaskRunner _taskRunner;
     private readonly IUserLibraryStateService _userLibraryState;
+    private PersonBase? _pendingLoginProfile;
+    private long _profileLoadedAt;
 
     public AuthService(
         PlaybackStateService state,
@@ -76,6 +78,13 @@ public class AuthService : IAuthService
     /// <inheritdoc />
     public PersonBase? CurrentUser { get; set; }
 
+    public PersonBase? TakeLoginProfile()
+    {
+        var profile = Interlocked.Exchange(ref _pendingLoginProfile, null);
+        return IsLoggedIn && ReferenceEquals(profile, CurrentUser) &&
+               Environment.TickCount64 - _profileLoadedAt <= 30_000 ? profile : null;
+    }
+
     /// <inheritdoc />
     public List<string> LikedSongs { get; } = [];
 
@@ -92,22 +101,38 @@ public class AuthService : IAuthService
     }
 
     /// <inheritdoc />
-    public async Task<AuthResult> TryLoadSavedLoginAsync()
+    public async Task<SavedLoginResult> TryLoadSavedLoginAsync(CancellationToken cancellationToken = default)
     {
         try
         {
             var sessionValues = _authSessionStore.Load();
             if (sessionValues.Count == 0 && !_additionalConfigurationProvider.HasAdditionalConfiguration)
-                return new AuthResult(false);
+                return new SavedLoginResult(SavedLoginStatus.NoSavedSession);
 
             if (sessionValues.Count > 0)
                 await _authenticationProvider.ImportSessionAsync(sessionValues);
-            return await CompleteLoginAsync(false);
+            var (result, serverAnswered) = await CompleteLoginCoreAsync(false, cancellationToken);
+            if (result.IsSuccess)
+                return new SavedLoginResult(SavedLoginStatus.Succeeded);
+
+            return new SavedLoginResult(
+                ClassifySavedLoginFailure(
+                    sessionValues.Count > 0, serverAnswered, cancellationToken.IsCancellationRequested),
+                result.ErrorMessage);
         }
         catch (Exception ex)
         {
-            return new AuthResult(false, ex.Message);
+            return new SavedLoginResult(SavedLoginStatus.Unreachable, ex.Message);
         }
+    }
+
+    internal static SavedLoginStatus ClassifySavedLoginFailure(
+        bool hasSavedSession,
+        bool serverAnswered,
+        bool cancelled)
+    {
+        if (!serverAnswered || cancelled) return SavedLoginStatus.Unreachable;
+        return hasSavedSession ? SavedLoginStatus.Rejected : SavedLoginStatus.NoSavedSession;
     }
 
     /// <inheritdoc />
@@ -187,23 +212,35 @@ public class AuthService : IAuthService
     /// <inheritdoc />
     public async Task<AuthResult> CompleteLoginAsync(bool clearLoginCache)
     {
+        return (await CompleteLoginCoreAsync(clearLoginCache, CancellationToken.None)).Result;
+    }
+
+    private async Task<(AuthResult Result, bool ServerAnswered)> CompleteLoginCoreAsync(
+        bool clearLoginCache,
+        CancellationToken cancellationToken)
+    {
         if (clearLoginCache)
             await SimpleCacher.ClearCacheAsync(CacheType.Login);
 
+        var serverAnswered = false;
         var result = await SimpleCacher.GetOrCreateCacheAsync(CacheType.Login, "userStatus", async () =>
         {
-            var statusResult = await _authenticationProvider.GetSessionInfoAsync();
+            var probe = NetworkAnswerProbe.Begin();
+            var statusResult = await _authenticationProvider.GetSessionInfoAsync(cancellationToken);
+            serverAnswered = probe.Answered;
             if (!statusResult.IsAuthenticated)
                 return null;
             return statusResult;
         }, forceRefresh: clearLoginCache || _additionalConfigurationProvider.HasAdditionalConfiguration);
 
         if (result is not { IsAuthenticated: true })
-            return new AuthResult(false);
+            return (new AuthResult(false), serverAnswered);
 
+        cancellationToken.ThrowIfCancellationRequested();
         _authSessionStore.Save(await _authenticationProvider.ExportSessionAsync());
 
-        var providerUser = await TryGetCurrentProviderUserAsync(result);
+        var providerUser = await TryGetCurrentProviderUserAsync(result, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         CurrentUser = providerUser is not null
             ? providerUser
             : new ProviderSessionPerson(_knownTypeIds.UserTypeId)
@@ -213,19 +250,23 @@ public class AuthService : IAuthService
                 Description = string.Empty
             };
 
+        // A session-only fallback lacks profile details. Let the page retry that lookup.
+        _profileLoadedAt = Environment.TickCount64;
+        _pendingLoginProfile = providerUser;
         IsLoggedIn = true;
 
         _taskRunner.Forget(LoadMyLikelistAsync(), "load liked songs after login");
         _playlistCollectionChangeNotifier.NotifyChanged();
         NotifyLoginCompleted();
 
-        return new AuthResult(true);
+        return (new AuthResult(true), serverAnswered);
     }
 
     /// <inheritdoc />
     public async Task<AuthResult> LogoutAsync()
     {
         IsLoggedIn = false;
+        _pendingLoginProfile = null;
         CurrentUser = null;
         LikedSongs.Clear();
         _userLibraryState.Clear();
@@ -301,7 +342,7 @@ public class AuthService : IAuthService
         }
         catch (Exception ex)
         {
-            _notification.ShowMessage("红心操作失败", ex.Message);
+            _notification.ShowException("红心操作失败", ex);
         }
     }
 
@@ -331,11 +372,14 @@ public class AuthService : IAuthService
             : providerItemId;
     }
 
-    private async Task<PersonBase?> TryGetCurrentProviderUserAsync(ProviderSessionInfo session)
+    private async Task<PersonBase?> TryGetCurrentProviderUserAsync(
+        ProviderSessionInfo session,
+        CancellationToken cancellationToken)
     {
         return string.IsNullOrWhiteSpace(session.UserId)
             ? null
-            : await _itemProvider.GetProvidableItemByIdAsync(_knownTypeIds.UserTypeId + session.UserId) as PersonBase;
+            : await _itemProvider.GetProvidableItemByIdAsync(
+                _knownTypeIds.UserTypeId + session.UserId, cancellationToken) as PersonBase;
     }
 
     private static int MapQrStatusCode(ProviderQrLoginStatus status)

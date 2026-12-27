@@ -1,0 +1,56 @@
+name: Notify via Apprise
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      channel:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      changes:
+        type: string
+        default: '[]'
+    secrets:
+      APPRISE_PASSWORD:
+        required: true
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    continue-on-error: true
+    timeout-minutes: 3
+    # Approval links belong to a run. Public announcements belong to a version.
+    concurrency:
+      group: apprise-${{ inputs.tag }}-${{ inputs.channel }}-${{ inputs.tag == 'dev' && github.run_id || inputs.version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check for a successful notification
+        id: sent
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          lookup-only: true
+          path: .apprise-sent
+          key: apprise-${{ inputs.tag }}-${{ inputs.channel }}-${{ inputs.tag == 'dev' && github.run_id || inputs.version }}
+
+      - name: Send QQ notification
+        if: success() && !cancelled() && steps.sent.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          APPRISE_PASSWORD: ${{ secrets.APPRISE_PASSWORD }}
+          TAG: ${{ inputs.tag }}
+          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ inputs.version }}
+          CHANGES: ${{ inputs.changes }}
+        run: ./.github/scripts/Send-Apprise.ps1

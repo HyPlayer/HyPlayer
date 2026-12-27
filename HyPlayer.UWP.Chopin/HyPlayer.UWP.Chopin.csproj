@@ -12,4 +12,7 @@
     <Configurations>Debug;Release</Configurations>
 	<WindowsSdkPackageVersion>10.0.26100.87</WindowsSdkPackageVersion>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="HyPlayer.Playback.Tests" />
+  </ItemGroup>
 </Project>
